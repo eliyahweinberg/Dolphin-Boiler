@@ -1,63 +1,54 @@
 """Dolphin integration."""
 
-from .API.dolphin import Dolphin, User
-
-from .const import (
-    DOMAIN,
-    PLATFORMS,
-    CONF_PASSWORD,
-    CONF_USERNAME,
-)
-
-import asyncio
-from .coordinator import UpdateCoordinator
 import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
+from .API.dolphin import Dolphin, User
+from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN, PLATFORMS
+from .coordinator import UpdateCoordinator
+
 _LOGGER = logging.getLogger(__name__)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     username = entry.data.get(CONF_USERNAME)
     password = entry.data.get(CONF_PASSWORD)
+    if not isinstance(username, str) or not isinstance(password, str):
+        return False
 
-    async with Dolphin() as dolphin:
-        user = User
+    dolphin = Dolphin()
+    try:
+        user = User()
         user.email = username
         user = await dolphin.getAPIKey(user, password)
+        if not user.api or user.api == "failed":
+            raise ConfigEntryNotReady("Failed to authenticate with Dolphin API")
         user = await dolphin.getDevices(user)
 
-        coordinator = UpdateCoordinator(hass, dolphin, user)
-        await coordinator.async_refresh()
+        coordinator = UpdateCoordinator(hass, entry, dolphin, user)
+        await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        await dolphin.close()
+        raise
 
-        if not coordinator.last_update_success:
-            raise ConfigEntryNotReady
+    hass.data.setdefault(DOMAIN, {})
+    hass.data[DOMAIN][entry.entry_id] = coordinator
 
-        hass.data.setdefault(DOMAIN, {})
-        hass.data[DOMAIN][entry.entry_id] = coordinator
-
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload Dolphin config entry."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
+        await coordinator.dolphin.close()
+        if not hass.data[DOMAIN]:
+            del hass.data[DOMAIN]
 
-    # Unload entities for this entry/device.
-    await asyncio.gather(
-        *(
-            hass.config_entries.async_forward_entry_unload(entry, component)
-            for component in PLATFORMS
-        )
-    )
-
-    # Cleanup
-    del hass.data[DOMAIN][entry.entry_id]
-    if not hass.data[DOMAIN]:
-        del hass.data[DOMAIN]
-
-    return True
+    return unload_ok

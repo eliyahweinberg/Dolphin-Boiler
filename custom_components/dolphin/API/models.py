@@ -1,5 +1,7 @@
-from typing import Any
+from __future__ import annotations
+
 import logging
+from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -7,40 +9,48 @@ _LOGGER = logging.getLogger(__name__)
 class User:
     """Object holding all information of Dolphin user."""
 
-    api: str = None
-    email: str = None
-    device: list[dict[str: str], dict[str:str]] = None
-
-    def __init__(self, data: dict[str, Any] | str) -> None:
+    def __init__(
+        self,
+        data: dict[str, Any] | list[dict[str, Any]] | str | None = None,
+    ) -> None:
+        self.api: str | None = None
+        self.email: str | None = None
+        self.device: list[dict[str, Any]] = []
         self.update_from_dict(data)
 
-    def update_from_dict(self, data: dict[str, Any] | str):
-        if _api := data:
-            if type(_api) == str:
-                self.api = _api
-            else:
-                self.device = _api
+    def update_from_dict(
+        self,
+        data: dict[str, Any] | list[dict[str, Any]] | str | None = None,
+    ) -> None:
+        if not data:
+            return
+        if isinstance(data, str):
+            self.api = data
+        elif isinstance(data, list):
+            self.device = data
 
 
 class Device:
     """Object holding all information of Dolphin device."""
 
-    power: bool = False
-    energy: float = 0
-    temperature: float = None
-    targetTemperature: int = None
-    showerTemperature: dict[int: int] = None
-    shabbat: bool = False
-    fixedTemperature: bool = False
+    def __init__(self, data: dict[str, Any] | None = None) -> None:
+        self.power: bool = False
+        self.energy: float = 0
+        self.temperature: float | None = None
+        self.targetTemperature: float | None = None
+        self.showerTemperature: list[dict[str, Any]] | None = None
+        self.shabbat: bool = False
+        self.fixedTemperature: bool = False
+        if data is not None:
+            self.update_from_dict(data)
 
-    def __init__(self, data: dict[str, Any]) -> None:
-        self.update_from_dict(data)
-
-    def update_from_dict(self, data: dict[str, Any]):
+    def update_from_dict(self, data: dict[str, Any] | None) -> Device:
         """Return Device object from Dolphin API response."""
+        if not isinstance(data, dict):
+            return self
 
         if _power := data.get("Power"):
-            self.power = True if _power == "ON" else False
+            self.power = _power == "ON"
 
         if _energy := data.get("Energy"):
             self.energy = _energy
@@ -57,11 +67,9 @@ class Device:
             self.showerTemperature = _showerTemperature
 
         if _shabbat := data.get("Shabbat"):
-            self.shabbat = True if _shabbat == "ON" else False
+            self.shabbat = _shabbat == "ON"
 
         if _fixedTemperature := data.get("fixedTemperature"):
-            self.fixedTemperature = True if _fixedTemperature == "ON" else False
-        # else:
-        #    self.fixedTemperature = False
+            self.fixedTemperature = _fixedTemperature == "ON"
 
         return self

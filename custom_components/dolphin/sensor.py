@@ -1,15 +1,20 @@
 import logging
-from typing import Callable, List
-from homeassistant.components.sensor import SensorEntity
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.helpers.entity import Entity
-import homeassistant.core
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from .coordinator import UpdateCoordinator
-from homeassistant.helpers.entity import DeviceInfo, async_generate_entity_id
-from .const import (
-    DOMAIN,
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
 )
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfElectricCurrent
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import async_generate_entity_id
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from .const import DOMAIN
+from .coordinator import UpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -17,56 +22,60 @@ PARALLEL_UPDATES = 1
 
 
 async def async_setup_entry(
-        hass: homeassistant.core.HomeAssistant,
-        entry: ConfigEntry,
-        async_add_entities: Callable[[List[Entity], bool], None],
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    switches = []
+    entities: list[PowerSensor] = []
 
-    for device in coordinator.data.keys():
-        if await coordinator.dolphin.isEnergyMeter(coordinator.dolphin._user, device) == '1':
-            switches.append(PowerSensor(hass=hass, coordinator=coordinator, device=device))
+    if coordinator.data:
+        for device in coordinator.data:
+            if (
+                await coordinator.dolphin.isEnergyMeter(coordinator.user, device)
+                == "1"
+            ):
+                entities.append(
+                    PowerSensor(hass=hass, coordinator=coordinator, device=device)
+                )
 
-    async_add_entities(switches)
+    async_add_entities(entities)
 
 
-class PowerSensor(CoordinatorEntity, SensorEntity):
-    def __init__(self, hass, coordinator, device):
-        CoordinatorEntity.__init__(self, coordinator)
+class PowerSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
+    _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
+    _attr_device_class = SensorDeviceClass.CURRENT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_name = "Electric current"
+    _attr_icon = "mdi:lightning-bolt"
+
+    def __init__(
+        self, hass: HomeAssistant, coordinator: UpdateCoordinator, device: str
+    ) -> None:
+        super().__init__(coordinator)
         self._hass = hass
         self._device = device
-        self._unit_of_measurement = "A"
-        self._state_class = "current"
-        self._coordinator = coordinator
-        self.entity_id = async_generate_entity_id(DOMAIN + ".{}", None or f"{device}_electric_current", hass=hass)
-
-    @property
-    def unique_id(self):
-        return self.entity_id
-
-    @property
-    def name(self):
-        return "Electric current"
-
-    @property
-    def icon(self):
-        return "mdi:lightning-bolt"
-
-    @property
-    def state(self):
-        return self._coordinator.data[self._device].energy
-
-    @property
-    def unit_of_measurement(self):
-        return self._unit_of_measurement
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return the device info."""
-        return DeviceInfo(
-            identifiers={
-                (DOMAIN, self._device)
-            },
-            name=self.name,
+        self.entity_id = async_generate_entity_id(
+            f"{DOMAIN}.{{}}", f"{device}_electric_current", hass=hass
         )
+        self._attr_unique_id = self.entity_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._device)},
+            name=self._attr_name,
+        )
+
+    @property
+    def available(self) -> bool:
+        """Return availability."""
+        return (
+            super().available
+            and self.coordinator.data is not None
+            and self._device in self.coordinator.data
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the electric current."""
+        if not self.coordinator.data or self._device not in self.coordinator.data:
+            return None
+        return self.coordinator.data[self._device].energy
