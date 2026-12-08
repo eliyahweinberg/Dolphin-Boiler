@@ -72,5 +72,5 @@ Upgrading to **v2.0.0** includes the following breaking changes and fixes:
 4. **Water Heater `target_temperature` When Off**:
    - The water heater entity now reports the configured target temperature even when powered off instead of reporting `0` (which was below `min_temp = 20`).
 
-5. **Home Assistant 2026+ Compatibility**:
-   - Modernized for Home Assistant `2026.x+` (including `2026.11+` `WaterHeaterEntity` `native_*` temperature APIs with a compatibility shim for Home Assistant `< 2026.11`).
+5. **Home Assistant 2026.10+ Compatibility**:
+   - Modernized for Home Assistant `2026.10+` (including `2026.11+` `WaterHeaterEntity` `native_*` temperature APIs with a compatibility shim for Home Assistant `< 2026.11`).

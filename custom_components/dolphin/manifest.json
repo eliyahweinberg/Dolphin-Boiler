@@ -1,10 +1,10 @@
 {
   "domain": "dolphin",
   "name": "dolphin",
+  "codeowners": ["@eliyahweinberg", "@0xAlon"],
   "config_flow": true,
   "documentation": "https://github.com/eliyahweinberg/dolphin",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/eliyahweinberg/dolphin/issues",
-  "codeowners": ["@eliyahweinberg", "@0xAlon"],
-  "version": "2.0.0",
-  "iot_class": "cloud_polling"
+  "version": "2.0.0"
 }

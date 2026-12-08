@@ -19,7 +19,7 @@ exclude_lines = [
 ]
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py314"
 line-length = 88
 extend-exclude = [".venv", ".venv314"]
 
@@ -27,7 +27,7 @@ extend-exclude = [".venv", ".venv314"]
 select = ["E", "F", "W", "I", "UP", "B", "SIM"]
 
 [tool.mypy]
-python_version = "3.13"
+python_version = "3.14"
 follow_imports = "silent"
 warn_unused_ignores = true
 warn_redundant_casts = true
