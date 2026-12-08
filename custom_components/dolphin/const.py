@@ -10,7 +10,7 @@ CONF_USERNAME = "Username"
 CONF_PASSWORD = "Password"
 
 UPDATE_INTERVAL = timedelta(seconds=30)
-PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.CLIMATE]
+PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.WATER_HEATER]
 
 MIN_TEMP = 20
 MAX_TEMP = 71

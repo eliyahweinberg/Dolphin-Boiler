@@ -38,7 +38,7 @@ from tests.fixtures.api_responses import (
 
 SHABBAT_ENTITY_ID = f"switch.{DEVICE_ID_PRIMARY.lower()}_sabbath_mode"
 FIXED_TEMP_ENTITY_ID = f"switch.{DEVICE_ID_PRIMARY.lower()}_fixed_temperature"
-CLIMATE_ENTITY_ID = "climate.master_boiler"
+WATER_HEATER_ENTITY_ID = "water_heater.master_boiler"
 
 
 def drop_entity_id(index: int) -> str:
@@ -93,7 +93,7 @@ async def test_shabbat_switch_turn_on_off_and_failure(
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """ShabbatSwitch toggles Shabbat mode and gates climate + drop switches."""
+    """ShabbatSwitch toggles Shabbat mode and gates water heater + drop switches."""
     coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
 
     await hass.services.async_call(
@@ -106,7 +106,7 @@ async def test_shabbat_switch_turn_on_off_and_failure(
 
     assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["enable_shabbat"])) == 1
     assert hass.states.get(SHABBAT_ENTITY_ID).state == STATE_ON  # type: ignore[union-attr]
-    assert hass.states.get(CLIMATE_ENTITY_ID).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
+    assert hass.states.get(WATER_HEATER_ENTITY_ID).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
     assert hass.states.get(drop_entity_id(3)).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
 
     # Failed disableShabbat keeps state ON and skips refresh.
@@ -121,7 +121,7 @@ async def test_shabbat_switch_turn_on_off_and_failure(
     )
     assert coordinator.data[DEVICE_ID_PRIMARY].shabbat is True
 
-    # Successful turn off restores climate and drop switches.
+    # Successful turn off restores water heater and drop switches.
     await hass.services.async_call(
         SWITCH_DOMAIN,
         SERVICE_TURN_OFF,
@@ -133,7 +133,7 @@ async def test_shabbat_switch_turn_on_off_and_failure(
 
     assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["disable_shabbat"])) == 2
     assert hass.states.get(SHABBAT_ENTITY_ID).state == STATE_OFF  # type: ignore[union-attr]
-    assert hass.states.get(CLIMATE_ENTITY_ID).state != STATE_UNAVAILABLE  # type: ignore[union-attr]
+    assert hass.states.get(WATER_HEATER_ENTITY_ID).state != STATE_UNAVAILABLE  # type: ignore[union-attr]
     assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
 
     # Failed enableShabbat keeps state OFF.

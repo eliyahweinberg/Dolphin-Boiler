@@ -1,4 +1,4 @@
-"""Tests for the Dolphin climate platform (DolphinWaterHeater)."""
+"""Tests for the Dolphin water_heater platform (DolphinWaterHeater)."""
 
 from __future__ import annotations
 
@@ -6,29 +6,32 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from homeassistant.components.climate import (
-    ATTR_HVAC_MODE,
-    SERVICE_SET_HVAC_MODE,
+from homeassistant.components.water_heater.const import (
+    ATTR_OPERATION_MODE,
+    SERVICE_SET_OPERATION_MODE,
     SERVICE_SET_TEMPERATURE,
+    STATE_ELECTRIC,
+    WaterHeaterEntityFeature,
 )
-from homeassistant.components.climate import (
-    DOMAIN as CLIMATE_DOMAIN,
+from homeassistant.components.water_heater.const import (
+    DOMAIN as WATER_HEATER_DOMAIN,
 )
-from homeassistant.components.climate.const import ClimateEntityFeature, HVACMode
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_TEMPERATURE,
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
+    STATE_OFF,
     STATE_UNAVAILABLE,
+    Platform,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dolphin.climate import DolphinWaterHeater
 from custom_components.dolphin.const import (
     ATTR_ESTIMATED_TARGET_TIME,
     DOMAIN,
@@ -37,6 +40,7 @@ from custom_components.dolphin.const import (
     TARGET_TEMP_STEP,
 )
 from custom_components.dolphin.coordinator import UpdateCoordinator
+from custom_components.dolphin.water_heater import DolphinWaterHeater
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
@@ -45,21 +49,21 @@ from tests.fixtures.api_responses import (
     DEVICE_NICKNAME_PRIMARY,
 )
 
-ENTITY_ID = "climate.master_boiler"
+ENTITY_ID = "water_heater.master_boiler"
 
 
-async def test_climate_entity_registration_and_attributes(
+async def test_water_heater_entity_registration_and_attributes(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
 ) -> None:
-    """Climate entity registers with deterministic unique_id and DeviceInfo."""
+    """Water heater entity registers with deterministic unique_id and DeviceInfo."""
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
 
     entry = ent_reg.async_get(ENTITY_ID)
     assert entry is not None
-    assert entry.unique_id == f"climate.{DEVICE_ID_PRIMARY.lower()}"
-    assert entry.domain == CLIMATE_DOMAIN
+    assert entry.unique_id == f"water_heater.{DEVICE_ID_PRIMARY.lower()}"
+    assert entry.domain == WATER_HEATER_DOMAIN
 
     assert entry.device_id is not None
     device = dev_reg.async_get(entry.device_id)
@@ -70,7 +74,7 @@ async def test_climate_entity_registration_and_attributes(
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
-    assert state.state == HVACMode.OFF
+    assert state.state == STATE_OFF
     assert state.attributes["current_temperature"] == 42
     # Regression check (1.7): target_temperature stays valid even when off.
     assert state.attributes["temperature"] == 55
@@ -78,11 +82,13 @@ async def test_climate_entity_registration_and_attributes(
     assert state.attributes["max_temp"] == MAX_TEMP
     assert state.attributes["target_temp_step"] == TARGET_TEMP_STEP
     assert state.attributes[ATTR_ESTIMATED_TARGET_TIME] is None
-    assert state.attributes["hvac_modes"] == [HVACMode.HEAT, HVACMode.OFF]
+    assert state.attributes["operation_list"] == [STATE_ELECTRIC, STATE_OFF]
+    assert state.attributes["operation_mode"] == STATE_OFF
+    assert "icon" not in state.attributes
     expected_features = (
-        ClimateEntityFeature.TARGET_TEMPERATURE
-        | ClimateEntityFeature.TURN_OFF
-        | ClimateEntityFeature.TURN_ON
+        WaterHeaterEntityFeature.TARGET_TEMPERATURE
+        | WaterHeaterEntityFeature.OPERATION_MODE
+        | WaterHeaterEntityFeature.ON_OFF
     )
     assert (
         state.attributes["supported_features"] & expected_features == expected_features
@@ -93,12 +99,46 @@ async def test_climate_entity_registration_and_attributes(
     )
 
 
-async def test_climate_heating_state_and_shabbat_unavailability(
+async def test_legacy_climate_entity_removed_on_upgrade(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Setup removes orphaned climate entities belonging to this config entry."""
+    mock_config_entry.add_to_hass(hass)
+    ent_reg = er.async_get(hass)
+    legacy_entry = ent_reg.async_get_or_create(
+        Platform.CLIMATE,
+        DOMAIN,
+        f"climate.{DEVICE_ID_PRIMARY.lower()}",
+        config_entry=mock_config_entry,
+    )
+    existing_switch = ent_reg.async_get_or_create(
+        Platform.SWITCH,
+        DOMAIN,
+        f"switch.{DEVICE_ID_PRIMARY.lower()}_sabbath_mode",
+        config_entry=mock_config_entry,
+    )
+    assert ent_reg.async_get(legacy_entry.entity_id) is not None
+    assert ent_reg.async_get(existing_switch.entity_id) is not None
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert ent_reg.async_get(legacy_entry.entity_id) is None
+    assert ent_reg.async_get(existing_switch.entity_id) is not None
+    assert ent_reg.async_get(ENTITY_ID) is not None
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_water_heater_heating_state_and_shabbat_unavailability(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """Climate entity reflects heating state and becomes unavailable in Shabbat."""
+    """Water heater reflects heating state and becomes unavailable in Shabbat."""
     coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
 
     fake_dolphin_cloud.set_device_state(
@@ -113,7 +153,8 @@ async def test_climate_heating_state_and_shabbat_unavailability(
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
-    assert state.state == HVACMode.HEAT
+    assert state.state == STATE_ELECTRIC
+    assert state.attributes["operation_mode"] == STATE_ELECTRIC
     assert state.attributes["current_temperature"] == 48
     assert state.attributes["temperature"] == 60
     assert state.attributes[ATTR_ESTIMATED_TARGET_TIME] == DEFAULT_ESTIMATED_TARGET_TIME
@@ -127,7 +168,7 @@ async def test_climate_heating_state_and_shabbat_unavailability(
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
-    assert state.state == HVACMode.OFF
+    assert state.state == STATE_OFF
     assert state.attributes[ATTR_ESTIMATED_TARGET_TIME] is None
 
     fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Shabbat="ON")
@@ -139,25 +180,25 @@ async def test_climate_heating_state_and_shabbat_unavailability(
     assert state.state == STATE_UNAVAILABLE
 
 
-async def test_climate_turn_on_off_and_hvac_mode(
+async def test_water_heater_turn_on_off_and_operation_mode(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """turn_on, turn_off, and set_hvac_mode call the expected API endpoints."""
+    """turn_on, turn_off, and set_operation_mode call the expected API endpoints."""
     # Turning OFF when already OFF is a no-op.
     fake_dolphin_cloud.clear_calls()
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_TURN_OFF,
         {ATTR_ENTITY_ID: ENTITY_ID},
         blocking=True,
     )
     assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"]) == []
 
-    # Turn ON via climate.turn_on -> calls turnOnManually with max_temp=71.
+    # Turn ON via water_heater.turn_on -> calls turnOnManually with max_temp=71.
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_TURN_ON,
         {ATTR_ENTITY_ID: ENTITY_ID},
         blocking=True,
@@ -171,22 +212,31 @@ async def test_climate_turn_on_off_and_hvac_mode(
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
-    assert state.state == HVACMode.HEAT
+    assert state.state == STATE_ELECTRIC
 
-    # Turning HEAT when already HEAT is a no-op.
+    # Setting ELECTRIC when already ELECTRIC is a no-op.
     fake_dolphin_cloud.clear_calls()
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
-        SERVICE_SET_HVAC_MODE,
-        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_HVAC_MODE: HVACMode.HEAT},
+        WATER_HEATER_DOMAIN,
+        SERVICE_SET_OPERATION_MODE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_OPERATION_MODE: STATE_ELECTRIC},
         blocking=True,
     )
     assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
 
-    # Turn OFF via climate.turn_off.
+    # Invalid operation_mode is rejected by HA's WaterHeaterEntity validation.
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            WATER_HEATER_DOMAIN,
+            SERVICE_SET_OPERATION_MODE,
+            {ATTR_ENTITY_ID: ENTITY_ID, ATTR_OPERATION_MODE: "invalid_mode"},
+            blocking=True,
+        )
+
+    # Turn OFF via water_heater.turn_off.
     coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_TURN_OFF,
         {ATTR_ENTITY_ID: ENTITY_ID},
         blocking=True,
@@ -201,15 +251,15 @@ async def test_climate_turn_on_off_and_hvac_mode(
     )
     state = hass.states.get(ENTITY_ID)
     assert state is not None
-    assert state.state == HVACMode.OFF
+    assert state.state == STATE_OFF
 
 
-async def test_climate_turn_off_disables_fixed_temperature(
+async def test_water_heater_turn_off_disables_fixed_temperature(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """Turning HVAC off while fixedTemperature is active also disables fixed temp."""
+    """Turning water heater off while fixedTemperature is active also disables it."""
     coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY, Power="ON", fixedTemperature="ON"
@@ -219,9 +269,9 @@ async def test_climate_turn_off_disables_fixed_temperature(
 
     fake_dolphin_cloud.clear_calls()
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
-        SERVICE_SET_HVAC_MODE,
-        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_HVAC_MODE: HVACMode.OFF},
+        WATER_HEATER_DOMAIN,
+        SERVICE_SET_OPERATION_MODE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_OPERATION_MODE: STATE_OFF},
         blocking=True,
     )
     await hass.async_block_till_done()
@@ -238,7 +288,7 @@ async def test_climate_turn_off_disables_fixed_temperature(
     assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is False
 
 
-async def test_climate_turn_off_keeps_fixed_temperature_on_api_failure(
+async def test_water_heater_turn_off_keeps_fixed_temperature_on_api_failure(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
@@ -256,9 +306,9 @@ async def test_climate_turn_off_keeps_fixed_temperature_on_api_failure(
         API_ENDPOINTS["turn_off_fixed_temperature"], (500, "err")
     )
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
-        SERVICE_SET_HVAC_MODE,
-        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_HVAC_MODE: HVACMode.OFF},
+        WATER_HEATER_DOMAIN,
+        SERVICE_SET_OPERATION_MODE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_OPERATION_MODE: STATE_OFF},
         blocking=True,
     )
     await hass.async_block_till_done()
@@ -275,7 +325,7 @@ async def test_climate_turn_off_keeps_fixed_temperature_on_api_failure(
     assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is True
 
 
-async def test_climate_hvac_mode_api_failures_do_not_mutate_state(
+async def test_water_heater_operation_mode_api_failures_do_not_mutate_state(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
@@ -287,7 +337,7 @@ async def test_climate_hvac_mode_api_failures_do_not_mutate_state(
         API_ENDPOINTS["turn_on_manually"], (500, "err")
     )
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_TURN_ON,
         {ATTR_ENTITY_ID: ENTITY_ID},
         blocking=True,
@@ -306,7 +356,7 @@ async def test_climate_hvac_mode_api_failures_do_not_mutate_state(
         API_ENDPOINTS["turn_off_manually"], (500, "err")
     )
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_TURN_OFF,
         {ATTR_ENTITY_ID: ENTITY_ID},
         blocking=True,
@@ -318,7 +368,7 @@ async def test_climate_hvac_mode_api_failures_do_not_mutate_state(
     )
 
 
-async def test_climate_set_temperature_branches(
+async def test_water_heater_set_temperature_branches(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
@@ -328,7 +378,7 @@ async def test_climate_set_temperature_branches(
 
     # 1. Target >= current (42) -> calls turnOnManually(65).
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_SET_TEMPERATURE,
         {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 65},
         blocking=True,
@@ -345,7 +395,7 @@ async def test_climate_set_temperature_branches(
     fake_dolphin_cloud.clear_calls()
 
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_SET_TEMPERATURE,
         {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 68},
         blocking=True,
@@ -365,7 +415,7 @@ async def test_climate_set_temperature_branches(
         API_ENDPOINTS["turn_on_manually"], (500, "err")
     )
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_SET_TEMPERATURE,
         {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 70},
         blocking=True,
@@ -375,7 +425,7 @@ async def test_climate_set_temperature_branches(
     # 4. Target < current (42) -> clamps targetTemperature to current without API call.
     fake_dolphin_cloud.clear_calls()
     await hass.services.async_call(
-        CLIMATE_DOMAIN,
+        WATER_HEATER_DOMAIN,
         SERVICE_SET_TEMPERATURE,
         {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 30},
         blocking=True,
@@ -384,7 +434,7 @@ async def test_climate_set_temperature_branches(
     assert coordinator.data[DEVICE_ID_PRIMARY].targetTemperature == 42
 
 
-async def test_climate_set_temperature_logs_warning_when_fixed_temp_fails(
+async def test_water_heater_set_temperature_logs_warning_when_fixed_temp_fails(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
@@ -400,9 +450,9 @@ async def test_climate_set_temperature_logs_warning_when_fixed_temp_fails(
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["set_fixed_temperature"], (500, "err")
     )
-    with caplog.at_level("WARNING", logger="custom_components.dolphin.climate"):
+    with caplog.at_level("WARNING", logger="custom_components.dolphin.water_heater"):
         await hass.services.async_call(
-            CLIMATE_DOMAIN,
+            WATER_HEATER_DOMAIN,
             SERVICE_SET_TEMPERATURE,
             {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 66},
             blocking=True,
@@ -419,7 +469,7 @@ async def test_climate_set_temperature_logs_warning_when_fixed_temp_fails(
     assert "Failed to update fixed temperature" in caplog.text
 
 
-async def test_climate_missing_data_and_noop_guards(
+async def test_water_heater_missing_data_and_noop_guards(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     monkeypatch: pytest.MonkeyPatch,
@@ -441,11 +491,11 @@ async def test_climate_missing_data_and_noop_guards(
     coordinator.data = cast_none()
     assert entity.native_current_temperature is None
     assert entity.native_target_temperature is None
-    assert entity.hvac_mode is None
+    assert entity.current_operation is None
     assert entity.extra_state_attributes == {ATTR_ESTIMATED_TARGET_TIME: None}
     assert entity.available is False
     await entity.async_set_temperature(**{ATTR_TEMPERATURE: 55})
-    await entity.async_set_hvac_mode(HVACMode.HEAT)
+    await entity.async_set_operation_mode(STATE_ELECTRIC)
 
 
 def cast_none() -> Any:

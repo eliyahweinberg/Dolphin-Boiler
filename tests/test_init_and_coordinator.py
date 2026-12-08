@@ -389,9 +389,9 @@ class TestUpdateCoordinator:
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
         coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
-        climate_entity_id = "climate.master_boiler"
+        water_heater_entity_id = "water_heater.master_boiler"
 
-        initial_state = hass.states.get(climate_entity_id)
+        initial_state = hass.states.get(water_heater_entity_id)
         assert initial_state is not None
         assert initial_state.state != STATE_UNAVAILABLE
 
@@ -405,7 +405,7 @@ class TestUpdateCoordinator:
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is False
-        failed_state = hass.states.get(climate_entity_id)
+        failed_state = hass.states.get(water_heater_entity_id)
         assert failed_state is not None
         assert failed_state.state == STATE_UNAVAILABLE
 
@@ -418,8 +418,8 @@ class TestUpdateCoordinator:
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is True
-        recovered_state = hass.states.get(climate_entity_id)
+        recovered_state = hass.states.get(water_heater_entity_id)
         assert recovered_state is not None
-        assert recovered_state.state == "heat"
+        assert recovered_state.state == "electric"
         assert recovered_state.attributes["current_temperature"] == 51.0
         assert recovered_state.attributes["temperature"] == 62.0

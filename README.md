@@ -45,7 +45,7 @@ Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplit
 
 A device is created for each dolphin unit. Each device contains:
 
-- `Climate sensor`
+- `Water heater`
 - `Electric current sensor (on supported devices)`
 - `Estimated target time sensor`
 - `Fixed temperature switch`
@@ -64,8 +64,13 @@ Upgrading to **v2.0.0** includes the following breaking changes and fixes:
 2. **Device Registry Name Fix**:
    - Boiler devices now consistently use your configured Dolphin nickname (or `"Dolphin"` as fallback) instead of taking an individual entity's name such as `"Sabbath mode"` or `"Electric current"`.
 
-3. **Climate `target_temperature` When Off**:
-   - The climate entity now reports the configured target temperature even when powered off instead of reporting `0` (which was below `min_temp = 20`).
+3. **Migrated from `climate` to `water_heater` Platform**:
+   - Boilers are now exposed as native Home Assistant `water_heater.*` entities (operation modes: `electric` / `off`) instead of `climate.*` (`heat` / `off`).
+   - **First-time installations**: Works out of the box with `water_heater.*` entities.
+   - **Existing installations**: Legacy `climate.*` entities owned by this integration are automatically removed from the entity registry on setup (any remaining orphaned entities can also be deleted manually under **Settings → Devices & Services → Entities**). Update automations, scripts, and dashboards to use `water_heater.*` entities, services (`water_heater.turn_on`, `water_heater.turn_off`, `water_heater.set_temperature`, `water_heater.set_operation_mode`), and the `electric` state.
 
-4. **Home Assistant 2026+ Compatibility**:
-   - Modernized for Home Assistant `2026.x+` (including `2026.11+` `ClimateEntity` `native_*` temperature APIs with a compatibility shim for Home Assistant `< 2026.11`).
+4. **Water Heater `target_temperature` When Off**:
+   - The water heater entity now reports the configured target temperature even when powered off instead of reporting `0` (which was below `min_temp = 20`).
+
+5. **Home Assistant 2026+ Compatibility**:
+   - Modernized for Home Assistant `2026.x+` (including `2026.11+` `WaterHeaterEntity` `native_*` temperature APIs with a compatibility shim for Home Assistant `< 2026.11`).

@@ -3,8 +3,10 @@
 import logging
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .API.dolphin import Dolphin, User
@@ -39,6 +41,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
+
+    ent_reg = er.async_get(hass)
+    for ent_entry in list(er.async_entries_for_config_entry(ent_reg, entry.entry_id)):
+        if ent_entry.domain == Platform.CLIMATE:
+            ent_reg.async_remove(ent_entry.entity_id)
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

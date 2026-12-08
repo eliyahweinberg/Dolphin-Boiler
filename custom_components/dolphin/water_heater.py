@@ -1,10 +1,18 @@
 import logging
 from typing import Any
 
-from homeassistant.components.climate import ClimateEntity
-from homeassistant.components.climate.const import ClimateEntityFeature, HVACMode
+from homeassistant.components.water_heater import WaterHeaterEntity
+from homeassistant.components.water_heater.const import (
+    STATE_ELECTRIC,
+    WaterHeaterEntityFeature,
+)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_TEMPERATURE, Platform, UnitOfTemperature
+from homeassistant.const import (
+    ATTR_TEMPERATURE,
+    STATE_OFF,
+    Platform,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -20,7 +28,7 @@ from .const import (
 )
 from .coordinator import UpdateCoordinator
 
-OPERATION_LIST = [HVACMode.HEAT, HVACMode.OFF]
+OPERATION_LIST = [STATE_ELECTRIC, STATE_OFF]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,17 +49,16 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
-    _attr_hvac_modes = OPERATION_LIST
+class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity):
+    _attr_operation_list = OPERATION_LIST
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = TARGET_TEMP_STEP
     _attr_min_temp = MIN_TEMP
     _attr_max_temp = MAX_TEMP
-    _attr_icon = "mdi:water-boiler"
     _attr_supported_features = (
-        ClimateEntityFeature.TARGET_TEMPERATURE
-        | ClimateEntityFeature.TURN_OFF
-        | ClimateEntityFeature.TURN_ON
+        WaterHeaterEntityFeature.TARGET_TEMPERATURE
+        | WaterHeaterEntityFeature.OPERATION_MODE
+        | WaterHeaterEntityFeature.ON_OFF
     )
 
     def __init__(
@@ -60,7 +67,7 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
         super().__init__(coordinator)
         self._device = device
         self._hass = hass
-        self._attr_unique_id = f"{Platform.CLIMATE}.{device.lower()}"
+        self._attr_unique_id = f"{Platform.WATER_HEATER}.{device.lower()}"
         self._attr_name = coordinator.get_device_name(device)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
@@ -83,14 +90,14 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
         return self.coordinator.data[self._device].targetTemperature
 
     @property
-    def hvac_mode(self) -> HVACMode | None:
+    def current_operation(self) -> str | None:
         """Return current operation."""
         if not self.coordinator.data or self._device not in self.coordinator.data:
             return None
         return (
-            HVACMode.HEAT
+            STATE_ELECTRIC
             if self.coordinator.data[self._device].power
-            else HVACMode.OFF
+            else STATE_OFF
         )
 
     @property
@@ -113,13 +120,13 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
             and not self.coordinator.data[self._device].shabbat
         )
 
-    async def async_turn_on(self) -> None:
+    async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the water heater on."""
-        await self.async_set_hvac_mode(HVACMode.HEAT)
+        await self.async_set_operation_mode(STATE_ELECTRIC)
 
-    async def async_turn_off(self) -> None:
+    async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the water heater off."""
-        await self.async_set_hvac_mode(HVACMode.OFF)
+        await self.async_set_operation_mode(STATE_OFF)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set temperature."""
@@ -152,13 +159,13 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
         await self.coordinator.async_request_refresh()
         self.async_write_ha_state()
 
-    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set HVAC mode."""
+    async def async_set_operation_mode(self, operation_mode: str) -> None:
+        """Set operation mode."""
         if not self.coordinator.data or self._device not in self.coordinator.data:
             return
 
         device_data = self.coordinator.data[self._device]
-        if hvac_mode == HVACMode.OFF and device_data.power:
+        if operation_mode == STATE_OFF and device_data.power:
             turned_off = await self.coordinator.dolphin.turnOffManually(
                 self.coordinator.user, self._device
             )
@@ -174,7 +181,7 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
             await self.coordinator.async_request_refresh()
             self.async_write_ha_state()
 
-        elif hvac_mode == HVACMode.HEAT and not device_data.power:
+        elif operation_mode == STATE_ELECTRIC and not device_data.power:
             turned_on = await self.coordinator.dolphin.turnOnManually(
                 self.coordinator.user, self._attr_max_temp, self._device
             )
@@ -184,8 +191,8 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
             self.async_write_ha_state()
 
 
-if not hasattr(ClimateEntity, "native_temperature_unit"):
-    # HA < 2026.11 compatibility: ClimateEntity reads temperature_unit,
+if not hasattr(WaterHeaterEntity, "native_temperature_unit"):
+    # HA < 2026.11 compatibility: WaterHeaterEntity reads temperature_unit,
     # current_temperature, and target_temperature instead of native_* members.
     for _legacy_attr, _legacy_prop in (
         (
