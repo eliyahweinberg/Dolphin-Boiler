@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from homeassistant.const import Platform
 
-DOMAIN = "dolphin"
+DOMAIN = "dolphin_boiler"
 MANUFACTURER = "Dolphin"
 DEFAULT_DEVICE_NAME = "Dolphin"
 

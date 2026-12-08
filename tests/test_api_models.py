@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from custom_components.dolphin.API.models import Device, User, _to_float
+from custom_components.dolphin_boiler.API.models import Device, User, _to_float
 from tests.fixtures.api_responses import (
     DEFAULT_ESTIMATED_TARGET_TIME,
     DEVICE_ID_PRIMARY,

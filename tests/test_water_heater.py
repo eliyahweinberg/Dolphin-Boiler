@@ -32,15 +32,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dolphin.const import (
+from custom_components.dolphin_boiler.const import (
     ATTR_ESTIMATED_TARGET_TIME,
     DOMAIN,
     MAX_TEMP,
     MIN_TEMP,
     TARGET_TEMP_STEP,
 )
-from custom_components.dolphin.coordinator import UpdateCoordinator
-from custom_components.dolphin.water_heater import DolphinWaterHeater
+from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
+from custom_components.dolphin_boiler.water_heater import DolphinWaterHeater
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
@@ -450,7 +450,9 @@ async def test_water_heater_set_temperature_logs_warning_when_fixed_temp_fails(
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["set_fixed_temperature"], (500, "err")
     )
-    with caplog.at_level("WARNING", logger="custom_components.dolphin.water_heater"):
+    with caplog.at_level(
+        "WARNING", logger="custom_components.dolphin_boiler.water_heater"
+    ):
         await hass.services.async_call(
             WATER_HEATER_DOMAIN,
             SERVICE_SET_TEMPERATURE,

@@ -20,9 +20,9 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dolphin.const import DOMAIN
-from custom_components.dolphin.coordinator import UpdateCoordinator
-from custom_components.dolphin.switch import (
+from custom_components.dolphin_boiler.const import DOMAIN
+from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
+from custom_components.dolphin_boiler.switch import (
     DropSwitch,
     FixedTemperature,
     ShabbatSwitch,

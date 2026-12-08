@@ -13,7 +13,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dolphin.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
+from custom_components.dolphin_boiler.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
@@ -54,7 +54,7 @@ class TestConfigFlow:
         fake_dolphin_cloud.valid_credentials[mixed_username] = TEST_PASSWORD
 
         with patch(
-            "custom_components.dolphin.async_setup_entry",
+            "custom_components.dolphin_boiler.async_setup_entry",
             new=AsyncMock(return_value=True),
         ) as mock_setup:
             init_result = await hass.config_entries.flow.async_init(
@@ -93,7 +93,7 @@ class TestConfigFlow:
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
         with patch(
-            "custom_components.dolphin.async_setup_entry",
+            "custom_components.dolphin_boiler.async_setup_entry",
             new=AsyncMock(return_value=True),
         ):
             init_result = await hass.config_entries.flow.async_init(
@@ -206,11 +206,11 @@ class TestConfigFlow:
         shared_session = async_get_clientsession(hass)
         with (
             patch(
-                "custom_components.dolphin.config_flow.Dolphin",
+                "custom_components.dolphin_boiler.config_flow.Dolphin",
                 return_value=mock_dolphin,
             ) as mock_dolphin_cls,
             patch(
-                "custom_components.dolphin.async_setup_entry",
+                "custom_components.dolphin_boiler.async_setup_entry",
                 new=AsyncMock(return_value=True),
             ),
         ):

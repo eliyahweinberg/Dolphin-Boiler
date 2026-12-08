@@ -18,16 +18,16 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.dolphin import async_setup_entry, async_unload_entry
-from custom_components.dolphin.API.dolphin import Dolphin
-from custom_components.dolphin.API.models import Device, User
-from custom_components.dolphin.const import (
+from custom_components.dolphin_boiler import async_setup_entry, async_unload_entry
+from custom_components.dolphin_boiler.API.dolphin import Dolphin
+from custom_components.dolphin_boiler.API.models import Device, User
+from custom_components.dolphin_boiler.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
     UPDATE_INTERVAL,
 )
-from custom_components.dolphin.coordinator import UpdateCoordinator
+from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,

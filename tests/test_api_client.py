@@ -9,8 +9,8 @@ from collections.abc import AsyncIterator
 import aiohttp
 import pytest
 
-from custom_components.dolphin.API.dolphin import Dolphin
-from custom_components.dolphin.API.models import Device, User
+from custom_components.dolphin_boiler.API.dolphin import Dolphin
+from custom_components.dolphin_boiler.API.models import Device, User
 from tests.conftest import FakeClientResponse, FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,

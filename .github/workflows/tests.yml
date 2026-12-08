@@ -21,10 +21,10 @@ jobs:
           pip install pytest-homeassistant-custom-component pytest-cov ruff mypy
 
       - name: Run ruff
-        run: ruff check custom_components/dolphin tests
+        run: ruff check custom_components/dolphin_boiler tests
 
       - name: Run mypy
-        run: mypy --follow-imports=silent custom_components/dolphin
+        run: mypy --follow-imports=silent custom_components/dolphin_boiler
 
       - name: Run pytest with coverage
-        run: pytest tests/ --cov=custom_components.dolphin --cov-report=term-missing
+        run: pytest tests/ --cov=custom_components.dolphin_boiler --cov-report=term-missing

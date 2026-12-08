@@ -1,6 +1,6 @@
 {
-  "domain": "dolphin",
-  "name": "dolphin",
+  "domain": "dolphin_boiler",
+  "name": "Dolphin Boiler",
   "codeowners": ["@eliyahweinberg", "@0xAlon"],
   "config_flow": true,
   "documentation": "https://github.com/eliyahweinberg/dolphin",

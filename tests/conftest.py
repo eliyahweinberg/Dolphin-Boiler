@@ -17,8 +17,8 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dolphin.API.models import Device, User
-from custom_components.dolphin.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
+from custom_components.dolphin_boiler.API.models import Device, User
+from custom_components.dolphin_boiler.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
     AUTH_FAILED_BODY,
@@ -415,7 +415,13 @@ def mock_dolphin() -> Iterator[MagicMock]:
     client.turnOffFixedTemperature = AsyncMock(return_value=True)
 
     with (
-        patch("custom_components.dolphin.Dolphin", return_value=client),
-        patch("custom_components.dolphin.config_flow.Dolphin", return_value=client),
+        patch(
+            "custom_components.dolphin_boiler.Dolphin", 
+            return_value=client
+            ),
+        patch(
+            "custom_components.dolphin_boiler.config_flow.Dolphin",
+            return_value=client
+            ),
     ):
         yield client

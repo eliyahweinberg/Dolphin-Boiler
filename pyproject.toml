@@ -6,7 +6,7 @@ pythonpath = ["."]
 addopts = "--strict-markers"
 
 [tool.coverage.run]
-source = ["custom_components.dolphin"]
+source = ["custom_components.dolphin_boiler"]
 branch = true
 
 [tool.coverage.report]
@@ -31,4 +31,4 @@ python_version = "3.14"
 follow_imports = "silent"
 warn_unused_ignores = true
 warn_redundant_casts = true
-files = ["custom_components/dolphin"]
+files = ["custom_components/dolphin_boiler"]
