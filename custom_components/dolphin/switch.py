@@ -9,7 +9,7 @@ from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, DROP_SWITCH_COUNT, MANUFACTURER
 from .coordinator import UpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ async def async_setup_entry(
             switches.append(
                 FixedTemperature(hass=hass, coordinator=coordinator, device=device)
             )
-            for switch in range(1, 7):
+            for switch in range(1, DROP_SWITCH_COUNT + 1):
                 switches.append(
                     DropSwitch(
                         hass=hass, coordinator=coordinator, index=switch, device=device
@@ -59,12 +59,14 @@ class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         self._id = index
         self._device = device
         self._is_on = False
+        self._attr_unique_id = f"switch.{device.lower()}_drop{index}"
         self.entity_id = async_generate_entity_id(
-            f"{DOMAIN}.{{}}", f"{device}_drop{index}", hass=hass
+            "switch.{}", f"{device}_drop{index}", hass=hass
         )
-        self._attr_unique_id = self.entity_id
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
+            manufacturer=MANUFACTURER,
+            name=coordinator.get_device_name(device),
         )
 
     @property
@@ -128,21 +130,23 @@ class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         if (
             current_temp is None or current_temp <= drop_temperature
         ) and not device_data.power:
-            await self.coordinator.dolphin.turnOnManually(
+            turned_on = await self.coordinator.dolphin.turnOnManually(
                 self.coordinator.user, drop_temperature, self._device
             )
-            self._is_on = True
-            await self.coordinator.async_request_refresh()
-            self.async_write_ha_state()
+            if turned_on:
+                self._is_on = True
+                await self.coordinator.async_request_refresh()
+                self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the drop switch."""
-        await self.coordinator.dolphin.turnOffManually(
+        turned_off = await self.coordinator.dolphin.turnOffManually(
             self.coordinator.user, self._device
         )
-        self._is_on = False
-        await self.coordinator.async_request_refresh()
-        self.async_write_ha_state()
+        if turned_off:
+            self._is_on = False
+            await self.coordinator.async_request_refresh()
+            self.async_write_ha_state()
 
 
 class ShabbatSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
@@ -158,13 +162,14 @@ class ShabbatSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         super().__init__(coordinator)
         self._hass = hass
         self._device = device
+        self._attr_unique_id = f"switch.{device.lower()}_sabbath_mode"
         self.entity_id = async_generate_entity_id(
-            f"{DOMAIN}.{{}}", f"{device}_sabbath_mode", hass=hass
+            "switch.{}", f"{device}_sabbath_mode", hass=hass
         )
-        self._attr_unique_id = self.entity_id
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
-            name=self._attr_name,
+            manufacturer=MANUFACTURER,
+            name=coordinator.get_device_name(device),
         )
 
     @property
@@ -185,21 +190,25 @@ class ShabbatSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable Sabbath mode."""
-        await self.coordinator.dolphin.enableShabbat(
+        enabled = await self.coordinator.dolphin.enableShabbat(
             self.coordinator.user, self._device
         )
-        if self.coordinator.data and self._device in self.coordinator.data:
-            self.coordinator.data[self._device].shabbat = True
-        self.async_write_ha_state()
+        if enabled:
+            if self.coordinator.data and self._device in self.coordinator.data:
+                self.coordinator.data[self._device].shabbat = True
+            await self.coordinator.async_request_refresh()
+            self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable Sabbath mode."""
-        await self.coordinator.dolphin.disableShabbat(
+        disabled = await self.coordinator.dolphin.disableShabbat(
             self.coordinator.user, self._device
         )
-        if self.coordinator.data and self._device in self.coordinator.data:
-            self.coordinator.data[self._device].shabbat = False
-        self.async_write_ha_state()
+        if disabled:
+            if self.coordinator.data and self._device in self.coordinator.data:
+                self.coordinator.data[self._device].shabbat = False
+            await self.coordinator.async_request_refresh()
+            self.async_write_ha_state()
 
 
 class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
@@ -215,13 +224,14 @@ class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         super().__init__(coordinator)
         self._hass = hass
         self._device = device
+        self._attr_unique_id = f"switch.{device.lower()}_fixed_temperature"
         self.entity_id = async_generate_entity_id(
-            f"{DOMAIN}.{{}}", f"{device}_fixed_temperature", hass=hass
+            "switch.{}", f"{device}_fixed_temperature", hass=hass
         )
-        self._attr_unique_id = self.entity_id
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
-            name=self._attr_name,
+            manufacturer=MANUFACTURER,
+            name=coordinator.get_device_name(device),
         )
 
     @property
@@ -247,19 +257,21 @@ class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         device_data = self.coordinator.data[self._device]
         if device_data.targetTemperature is None:
             return
-        await self.coordinator.dolphin.turnOnFixedTemperature(
+        enabled = await self.coordinator.dolphin.turnOnFixedTemperature(
             self.coordinator.user, self._device, device_data.targetTemperature
         )
-        device_data.fixedTemperature = True
-        await self.coordinator.async_request_refresh()
-        self.async_write_ha_state()
+        if enabled:
+            device_data.fixedTemperature = True
+            await self.coordinator.async_request_refresh()
+            self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable fixed temperature."""
-        await self.coordinator.dolphin.turnOffFixedTemperature(
+        disabled = await self.coordinator.dolphin.turnOffFixedTemperature(
             self.coordinator.user, self._device
         )
-        if self.coordinator.data and self._device in self.coordinator.data:
-            self.coordinator.data[self._device].fixedTemperature = False
-        await self.coordinator.async_request_refresh()
-        self.async_write_ha_state()
+        if disabled:
+            if self.coordinator.data and self._device in self.coordinator.data:
+                self.coordinator.data[self._device].fixedTemperature = False
+            await self.coordinator.async_request_refresh()
+            self.async_write_ha_state()

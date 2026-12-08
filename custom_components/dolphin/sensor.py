@@ -13,7 +13,7 @@ from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, ENERGY_METER_ENABLED, MANUFACTURER
 from .coordinator import UpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,10 +31,10 @@ async def async_setup_entry(
 
     if coordinator.data:
         for device in coordinator.data:
-            if (
-                await coordinator.dolphin.isEnergyMeter(coordinator.user, device)
-                == "1"
-            ):
+            is_energy_meter = await coordinator.dolphin.isEnergyMeter(
+                coordinator.user, device
+            )
+            if is_energy_meter == ENERGY_METER_ENABLED:
                 entities.append(
                     PowerSensor(hass=hass, coordinator=coordinator, device=device)
                 )
@@ -55,13 +55,14 @@ class PowerSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
         super().__init__(coordinator)
         self._hass = hass
         self._device = device
+        self._attr_unique_id = f"sensor.{device.lower()}_electric_current"
         self.entity_id = async_generate_entity_id(
-            f"{DOMAIN}.{{}}", f"{device}_electric_current", hass=hass
+            "sensor.{}", f"{device}_electric_current", hass=hass
         )
-        self._attr_unique_id = self.entity_id
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
-            name=self._attr_name,
+            manufacturer=MANUFACTURER,
+            name=coordinator.get_device_name(device),
         )
 
     @property

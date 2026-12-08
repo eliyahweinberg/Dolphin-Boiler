@@ -10,16 +10,32 @@ import aiohttp
 import certifi
 from yarl import URL
 
+from ..const import ENERGY_METER_DISABLED
 from .models import Device, User
 
 _LOGGER = logging.getLogger(__name__)
+
+API_HOST = "api.dolphinboiler.com"
+DEFAULT_REQUEST_TIMEOUT = 10.0
+API_BASE_PATH = "/HA/V1"
+
+ENDPOINT_GET_API_KEY = f"{API_BASE_PATH}/getAPIkey.php"
+ENDPOINT_GET_DEVICES = f"{API_BASE_PATH}/getDevices.php"
+ENDPOINT_GET_MAIN_SCREEN_DATA = f"{API_BASE_PATH}/getMainScreenData.php"
+ENDPOINT_IS_ENERGY_METER = f"{API_BASE_PATH}/isEnergyMeter.php"
+ENDPOINT_TURN_ON_MANUALLY = f"{API_BASE_PATH}/turnOnManually.php"
+ENDPOINT_TURN_OFF_MANUALLY = f"{API_BASE_PATH}/turnOffManually.php"
+ENDPOINT_ENABLE_SHABBAT = f"{API_BASE_PATH}/enableShabbat.php"
+ENDPOINT_DISABLE_SHABBAT = f"{API_BASE_PATH}/disableShabbat.php"
+ENDPOINT_SET_FIXED_TEMPERATURE = f"{API_BASE_PATH}/setFixedTemperature.php"
+ENDPOINT_TURN_OFF_FIXED_TEMPERATURE = f"{API_BASE_PATH}/turnOffFixedTemperature.php"
 
 
 class Dolphin:
     """Main class for handling connections with Dolphin."""
 
-    host: str = "api.dolphinboiler.com"
-    request_timeout: float = 10.0
+    host: str = API_HOST
+    request_timeout: float = DEFAULT_REQUEST_TIMEOUT
     session: aiohttp.client.ClientSession | None = None
     _client: aiohttp.ClientWebSocketResponse | None = None
     _close_session: bool = False
@@ -46,6 +62,8 @@ class Dolphin:
         url = URL.build(scheme="https", host=self.host, path=uri)
 
         if self.session is None:
+            if self.ssl_context is None:
+                await self.create_ssl_context()
             ssl_param: bool | ssl.SSLContext = (
                 self.ssl_context if self.ssl_context is not None else True
             )
@@ -53,12 +71,24 @@ class Dolphin:
             self.session = aiohttp.ClientSession(connector=conn)
 
         try:
-            response = await self.session.request(method, url, data=data)
-            response_text = await response.text("UTF-8")
+            async with self.session.request(
+                method,
+                url,
+                data=data,
+                timeout=aiohttp.ClientTimeout(total=self.request_timeout),
+            ) as response:
+                if response.status != 200:
+                    _LOGGER.error(
+                        "HTTP %s error while requesting %s", response.status, uri
+                    )
+                    return None
 
-            if "getAPIkey" not in url.path:
+                response_text = await response.text("UTF-8")
+
+                if url.path == ENDPOINT_GET_API_KEY:
+                    return response_text
                 return json.loads(response_text)
-            return response_text
+
 
         except TimeoutError as exception:
             _LOGGER.error("Timeout error while requesting %s: %s", uri, exception)
@@ -86,7 +116,7 @@ class Dolphin:
                 "API_Key": user.api,
             }
             response_data = await self.request(
-                "/HA/V1/getMainScreenData.php", "POST", payload
+                ENDPOINT_GET_MAIN_SCREEN_DATA, "POST", payload
             )
             if not isinstance(response_data, dict):
                 raise aiohttp.ClientError(
@@ -107,7 +137,7 @@ class Dolphin:
             "email": user.email,
             "password": password,
         }
-        response_data = await self.request("/HA/V1/getAPIkey.php", "POST", data)
+        response_data = await self.request(ENDPOINT_GET_API_KEY, "POST", data)
 
         if self._user is None:
             self._user = user
@@ -121,16 +151,19 @@ class Dolphin:
             "email": user.email,
             "API_Key": user.api,
         }
-        response_data = await self.request("/HA/V1//getDevices.php", "POST", data)
+        response_data = await self.request(ENDPOINT_GET_DEVICES, "POST", data)
+        if not isinstance(response_data, list):
+            raise aiohttp.ClientError("Failed to fetch devices from Dolphin API")
 
         if self._user is None:
             self._user = user
-        if response_data is not None:
-            self._user.update_from_dict(response_data)
+        self._user.update_from_dict(response_data)
 
         return self._user
 
-    async def turnOnManually(self, user: User, temperature: float | str, deviceName: str):
+    async def turnOnManually(
+        self, user: User, temperature: float | str, deviceName: str
+    ) -> bool:
         data = {
             "deviceName": deviceName,
             "temperature": temperature,
@@ -138,51 +171,54 @@ class Dolphin:
             "API_Key": user.api,
         }
 
-        if not (data := await self.request("/HA/V1/turnOnManually.php", "POST", data)):
-            pass
+        response = await self.request(ENDPOINT_TURN_ON_MANUALLY, "POST", data)
+        return response is not None
 
-    async def turnOffManually(self, user: User, deviceName: str):
+    async def turnOffManually(self, user: User, deviceName: str) -> bool:
         data = {
             "deviceName": deviceName,
             "email": user.email,
             "API_Key": user.api,
         }
 
-        if not (data := await self.request("/HA/V1/turnOffManually.php", "POST", data)):
-            pass
+        response = await self.request(ENDPOINT_TURN_OFF_MANUALLY, "POST", data)
+        return response is not None
 
-    async def enableShabbat(self, user: User, deviceName: str):
+    async def enableShabbat(self, user: User, deviceName: str) -> bool:
         data = {
             "deviceName": deviceName,
             "email": user.email,
             "API_Key": user.api,
         }
 
-        if not (data := await self.request("/HA/V1/enableShabbat.php", "POST", data)):
-            pass
+        response = await self.request(ENDPOINT_ENABLE_SHABBAT, "POST", data)
+        return response is not None
 
-    async def disableShabbat(self, user: User, deviceName: str):
+    async def disableShabbat(self, user: User, deviceName: str) -> bool:
         data = {
             "deviceName": deviceName,
             "email": user.email,
             "API_Key": user.api,
         }
 
-        if not (data := await self.request("/HA/V1/disableShabbat.php", "POST", data)):
-            pass
+        response = await self.request(ENDPOINT_DISABLE_SHABBAT, "POST", data)
+        return response is not None
 
-    async def isEnergyMeter(self, user: User, deviceName: str):
+    async def isEnergyMeter(self, user: User, deviceName: str) -> str:
         data = {
             "deviceName": deviceName,
             "email": user.email,
             "API_Key": user.api,
         }
 
-        if not (data := await self.request("/HA/V1/isEnergyMeter.php", "POST", data)):
-            return 0
-        return data['isEnergyMeter']
+        response = await self.request(ENDPOINT_IS_ENERGY_METER, "POST", data)
+        if not isinstance(response, dict) or "isEnergyMeter" not in response:
+            return ENERGY_METER_DISABLED
+        return str(response["isEnergyMeter"])
 
-    async def turnOnFixedTemperature(self, user: User, deviceName: str, temperature: float | str):
+    async def turnOnFixedTemperature(
+        self, user: User, deviceName: str, temperature: float | str
+    ) -> bool:
         data = {
             "deviceName": deviceName,
             "temperature": temperature,
@@ -190,18 +226,20 @@ class Dolphin:
             "API_Key": user.api,
         }
 
-        if not (data := await self.request("/HA/V1/setFixedTemperature.php", "POST", data)):
-            pass
+        response = await self.request(ENDPOINT_SET_FIXED_TEMPERATURE, "POST", data)
+        return response is not None
 
-    async def turnOffFixedTemperature(self, user: User, deviceName: str):
+    async def turnOffFixedTemperature(self, user: User, deviceName: str) -> bool:
         data = {
             "deviceName": deviceName,
             "email": user.email,
             "API_Key": user.api,
         }
 
-        if not (data := await self.request("/HA/V1/turnOffFixedTemperature.php", "POST", data)):
-            pass
+        response = await self.request(
+            ENDPOINT_TURN_OFF_FIXED_TEMPERATURE, "POST", data
+        )
+        return response is not None
 
     async def disconnect(self) -> None:
         """Disconnect from the WebSocket of a Dolphin device."""

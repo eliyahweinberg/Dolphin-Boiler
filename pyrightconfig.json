@@ -1,0 +1,6 @@
+{
+  "include": ["custom_components"],
+  "exclude": [".venv", ".venv314", "**/__pycache__"],
+  "typeCheckingMode": "standard",
+  "reportIncompatibleVariableOverride": "none"
+}
