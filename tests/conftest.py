@@ -416,7 +416,7 @@ def mock_dolphin() -> Iterator[MagicMock]:
 
     with (
         patch(
-            "custom_components.dolphin_boiler.Dolphin", 
+            "custom_components.dolphin_boiler.Dolphin",
             return_value=client
             ),
         patch(
