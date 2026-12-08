@@ -14,32 +14,32 @@ Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplit
 
 1. Install [HACS](https://hacs.xyz/)
 
-<a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=eliyahweinberg&repository=dolphin&category=integration" target="_blank"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open your Home Assistant instance and open a repository inside the Home Assistant Community Store." /></a>
+<a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=eliyahweinberg&repository=Dolphin-Boiler&category=integration" target="_blank"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open your Home Assistant instance and open a repository inside the Home Assistant Community Store." /></a>
 
 2. Go to HACS "Integrations >" section
 3. In the lower right click "+ Explore & Download repositories"
-4. Search for "dolphin" and add it
+4. Search for "Dolphin Boiler" and add it
 5. Restart Home Assistant
 
-<a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=dolphin" target="_blank"><img src="https://my.home-assistant.io/badges/config_flow_start.svg" alt="Open your Home Assistant instance and start setting up a new integration." /></a>
+<a href="https://my.home-assistant.io/redirect/config_flow_start/?domain=dolphin_boiler" target="_blank"><img src="https://my.home-assistant.io/badges/config_flow_start.svg" alt="Open your Home Assistant instance and start setting up a new integration." /></a>
 
-5. In the Home Assistant UI go to "Settings"
-6. Click "Devices & Services"
-7. Click "+ Add Integration"
-8. Search for "dolphin"
+6. In the Home Assistant UI go to "Settings"
+7. Click "Devices & Services"
+8. Click "+ Add Integration"
+9. Search for "Dolphin Boiler"
 
 ### Manual
 
 1. Using the tool of choice open the directory (folder) for your [HA configuration](https://www.home-assistant.io/docs/configuration/) (where you find `configuration.yaml`).
 2. If you do not have a `custom_components` directory (folder) there, you need to create it.
-3. In the `custom_components` directory (folder) create a new folder called `dolphin`.
+3. In the `custom_components` directory (folder) create a new folder called `dolphin_boiler`.
 4. Download _all_ the files from the `custom_components/dolphin_boiler/` directory (folder) in this repository.
 5. Place the files you downloaded in the new directory (folder) you created.
 6. Restart Home Assistant
 7. In the Home Assistant UI go to "Configuration"
 8. Click "Integrations"
 9. Click "+ Add Integration"
-10. Search for "dolphin"
+10. Search for "Dolphin Boiler"
 
 ## Devices
 
@@ -51,26 +51,46 @@ A device is created for each dolphin unit. Each device contains:
 - `Fixed temperature switch`
 - `Sabbath mode switch`
 - `Shower switches`
+- `Timer switches` *(optional, when Native Mobile API is enabled)*
 
-## Breaking Changes & Upgrade Notes
+## Native Mobile API & Timers (Optional)
 
-Upgrading to **v2.0.0** includes the following breaking changes and fixes:
+During initial integration setup, you can toggle the **Enable native mobile API (timers)** switch (disabled by default), or enable/disable it later under **Settings → Devices & Services → Dolphin Boiler → Configure**.
 
-1. **Entity IDs & Unique IDs Changed (`dolphin.*` → `sensor.*` / `switch.*`)**:
-   - Previous versions registered `PowerSensor`, `DropSwitch`, `ShabbatSwitch`, and `FixedTemperature` with `dolphin.<device>_*` entity IDs and unique IDs.
-   - They now use standard platform-scoped IDs (`sensor.<device>_electric_current`, `switch.<device>_drop1..6`, `switch.<device>_sabbath_mode`, `switch.<device>_fixed_temperature`).
-   - **Action required**: After upgrading, remove any orphaned `dolphin.*` entities under **Settings → Devices & Services → Entities** and update automations, scripts, and dashboards to reference the new `sensor.*` and `switch.*` entity IDs.
+When enabled, the integration authenticates with Dolphin's native mobile API (`/API/`) using your same account credentials solely for cloud timer management, while all boiler control and telemetry continue using the standard Home Assistant API (`/HA/V1/`).
 
-2. **Device Registry Name Fix**:
-   - Boiler devices now consistently use your configured Dolphin nickname (or `"Dolphin"` as fallback) instead of taking an individual entity's name such as `"Sabbath mode"` or `"Electric current"`.
+### Timer Entities
 
-3. **Migrated from `climate` to `water_heater` Platform**:
-   - Boilers are now exposed as native Home Assistant `water_heater.*` entities (operation modes: `electric` / `off`) instead of `climate.*` (`heat` / `off`).
-   - **First-time installations**: Works out of the box with `water_heater.*` entities.
-   - **Existing installations**: Legacy `climate.*` entities owned by this integration are automatically removed from the entity registry on setup (any remaining orphaned entities can also be deleted manually under **Settings → Devices & Services → Entities**). Update automations, scripts, and dashboards to use `water_heater.*` entities, services (`water_heater.turn_on`, `water_heater.turn_off`, `water_heater.set_temperature`, `water_heater.set_operation_mode`), and the `electric` state.
+Each configured cloud timer is added directly under the **Dolphin device** as a dynamic `switch` entity (`switch.<device>_timer_<timer_id>`):
 
-4. **Water Heater `target_temperature` When Off**:
-   - The water heater entity now reports the configured target temperature even when powered off instead of reporting `0` (which was below `min_temp = 20`).
+- Turn the switch **on** or **off** from the device page or dashboards to enable or disable the timer.
+- Entities are automatically added and removed as timers are created or deleted.
+- State attributes include `timer_id`, `time`, `days`, `is_once`, `quantity`, and `label`.
 
-5. **Home Assistant 2026.10+ Compatibility**:
-   - Modernized for Home Assistant `2026.10+` (including `2026.11+` `WaterHeaterEntity` `native_*` temperature APIs with a compatibility shim for Home Assistant `< 2026.11`).
+### Managing Timers in the UI
+
+When the native mobile API is enabled, click **Configure** under **Settings → Devices & Services → Dolphin Boiler** to open the options menu:
+
+- **Integration settings**: Enable or disable the native mobile API.
+- **Add timer**: Create a new cloud timer using native time, weekday multi-select, run-once, and quantity selectors.
+- **Edit timer**: Select an existing cloud timer and update its schedule or quantity.
+- **Delete timer**: Remove an existing cloud timer.
+
+Changes refresh immediately and automatically add, update, or remove the corresponding timer `switch` entities on your Dolphin device.
+
+### Timer Actions (Services)
+
+For automations and scripts (or manual calls via **Developer Tools → Actions**), the integration also provides Home Assistant actions (services):
+
+- **`dolphin_boiler.set_timer`**: Create a new timer.
+  - `time` *(required)*: Start time in `HH:MM` or `HH:MM:SS` (24-hour format).
+  - `quantity` *(required)*: Shower count (`1–6`) or target water temperature (`37–71` °C).
+  - `days` *(optional)*: List of days (`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`); required unless `is_once` is `true`.
+  - `is_once` *(optional)*: Set `true` for a one-time timer instead of a weekly schedule.
+  - `device_name` *(optional)*: Dolphin device identifier (optional when only one device is configured).
+- **`dolphin_boiler.edit_timer`**: Update an existing timer.
+  - `timer_id` *(required)*: Identifier of the timer to update.
+  - `time`, `quantity`, `days`, `is_once`, `device_name`: Same fields as `set_timer`.
+- **`dolphin_boiler.delete_timer`**: Delete an existing timer.
+  - `timer_id` *(required)*: Identifier of the timer to delete.
+  - `device_name` *(optional)*: Dolphin device identifier (optional when only one device is configured).

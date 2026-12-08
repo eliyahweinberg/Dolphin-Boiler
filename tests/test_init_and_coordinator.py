@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.const import STATE_UNAVAILABLE, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -20,11 +24,18 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.dolphin_boiler import async_setup_entry, async_unload_entry
 from custom_components.dolphin_boiler.API.dolphin import Dolphin
-from custom_components.dolphin_boiler.API.models import Device, User
+from custom_components.dolphin_boiler.API.dolphin_native import (
+    ENDPOINT_GET_TIMERS,
+    ENDPOINT_LOGIN,
+    DolphinNative,
+)
+from custom_components.dolphin_boiler.API.models import Device, Timer, User
 from custom_components.dolphin_boiler.const import (
+    CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
+    TIMER_UNIQUE_ID_MARKER,
     UPDATE_INTERVAL,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
@@ -39,7 +50,38 @@ from tests.fixtures.api_responses import (
     TEST_API_KEY,
     TEST_PASSWORD,
     TEST_USERNAME,
+    make_main_screen_data,
 )
+
+
+def _native_login_ok(token: str = "native-session-token") -> tuple[int, str]:
+    """Return a successful /API/login.php response tuple."""
+    return (200, json.dumps({"sessionToken": token}))
+
+
+def _native_login_failed() -> tuple[int, str]:
+    """Return a failed /API/login.php response tuple."""
+    return (200, json.dumps({"Error": "Invalid authentication"}))
+
+
+def _sample_timer_dict(
+    timer_id: str = "101",
+    *,
+    is_active: str = "1",
+    time: str = "07:30:00",
+    day: str = "1,3,5",
+    quantity: str = "45",
+    label: str = "Morning",
+) -> dict[str, Any]:
+    """Build a canonical /API/getTimers.php item dict."""
+    return {
+        "ID": timer_id,
+        "isActive": is_active,
+        "time": time,
+        "day": day,
+        "quantity": quantity,
+        "label": label,
+    }
 
 
 class TestSetupAndUnloadLifecycle:
@@ -312,6 +354,325 @@ class TestSetupAndUnloadLifecycle:
         assert coordinator.dolphin.session is async_get_clientsession(hass)
         assert not coordinator.dolphin.session.closed
 
+    async def test_setup_native_disabled_skips_client_and_cleans_stale_timers(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        mock_config_entry.add_to_hass(hass)
+        other_entry = MockConfigEntry(
+            domain=DOMAIN,
+            title="other@example.com",
+            unique_id="other@example.com",
+            data={CONF_USERNAME: "other@example.com", CONF_PASSWORD: TEST_PASSWORD},
+            entry_id="dolphin_other_entry",
+        )
+        other_entry.add_to_hass(hass)
+
+        ent_reg = er.async_get(hass)
+        stale_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            config_entry=mock_config_entry,
+            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_101",
+        )
+        other_entry_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dolphin_002{TIMER_UNIQUE_ID_MARKER}201",
+            config_entry=other_entry,
+            suggested_object_id="dolphin_002_timer_201",
+        )
+        preserved_switches = {
+            suffix: ent_reg.async_get_or_create(
+                Platform.SWITCH,
+                DOMAIN,
+                f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}_{suffix}",
+                config_entry=mock_config_entry,
+                suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_{suffix}",
+            )
+            for suffix in ("drop1", "sabbath_mode", "fixed_temperature")
+        }
+
+        with patch(
+            "custom_components.dolphin_boiler.DolphinNative",
+        ) as mock_native_cls:
+            assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+            await hass.async_block_till_done()
+
+        mock_native_cls.assert_not_called()
+        assert mock_config_entry.state is ConfigEntryState.LOADED
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+        assert coordinator.native_api is None
+        assert coordinator.native_api_enabled is False
+        assert coordinator.timers_synced == set()
+        assert coordinator.data[DEVICE_ID_PRIMARY].timers == {}
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+
+        assert ent_reg.async_get(stale_timer.entity_id) is None
+        assert ent_reg.async_get(other_entry_timer.entity_id) is not None
+        for suffix, original_entry in preserved_switches.items():
+            current_entry = ent_reg.async_get(original_entry.entity_id)
+            assert current_entry is not None, f"Missing preserved switch {suffix}"
+            assert current_entry.id == original_entry.id
+
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_setup_native_enabled_logs_in_and_populates_timers(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_native_enabled",
+        )
+        entry.add_to_hass(hass)
+
+        ent_reg = er.async_get(hass)
+        existing_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            config_entry=entry,
+            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_101",
+        )
+
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _sample_timer_dict("101"),
+                        _sample_timer_dict(
+                            "102",
+                            is_active="0",
+                            time="19:00:00",
+                            day="",
+                            quantity="60",
+                            label="Evening",
+                        ),
+                    ]
+                ),
+            ),
+        )
+
+        orig_login = DolphinNative.login
+        with patch.object(
+            DolphinNative,
+            "login",
+            autospec=True,
+            side_effect=orig_login,
+        ) as mock_login:
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+        mock_login.assert_awaited_once()
+        assert entry.state is ConfigEntryState.LOADED
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        assert coordinator.native_api is not None
+        assert coordinator.native_api_enabled is True
+        assert coordinator.timers_synced == {DEVICE_ID_PRIMARY}
+        assert coordinator.native_api.session_token == "native-session-token"
+
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 1
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)) == 1
+
+        timers = coordinator.data[DEVICE_ID_PRIMARY].timers
+        assert set(timers.keys()) == {"101", "102"}
+        assert timers["101"] == Timer(
+            id="101",
+            is_active=True,
+            time="07:30:00",
+            days=["1", "3", "5"],
+            quantity=45,
+            label="Morning",
+        )
+        assert timers["102"].is_active is False
+        assert timers["102"].is_once is True
+        assert ent_reg.async_get(existing_timer.entity_id) is not None
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    @pytest.mark.parametrize("empty_devices", [False, True])
+    async def test_setup_native_disabled_preserves_device_with_timer_in_name(
+        self,
+        hass: HomeAssistant,
+        empty_devices: bool,
+    ) -> None:
+        device_name = "MY_TIMER_BOILER"
+        cloud = FakeDolphinCloud(
+            devices=(
+                []
+                if empty_devices
+                else [{"deviceName": device_name, "nickname": "Timer Boiler"}]
+            )
+        )
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: False},
+            entry_id="dolphin_device_with_timer_in_name",
+        )
+        entry.add_to_hass(hass)
+
+        ent_reg = er.async_get(hass)
+        stale_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            config_entry=entry,
+            suggested_object_id=f"{device_name.lower()}_timer_101",
+        )
+        preserved_switches = {
+            suffix: ent_reg.async_get_or_create(
+                Platform.SWITCH,
+                DOMAIN,
+                f"{Platform.SWITCH}.{device_name.lower()}_{suffix}",
+                config_entry=entry,
+                suggested_object_id=f"{device_name.lower()}_{suffix}",
+            )
+            for suffix in ("drop1", "drop6", "sabbath_mode", "fixed_temperature")
+        }
+
+        with patch.object(aiohttp.ClientSession, "request", new=cloud.request_context):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+        assert ent_reg.async_get(stale_timer.entity_id) is None
+        for suffix, original_entry in preserved_switches.items():
+            current_entry = ent_reg.async_get(original_entry.entity_id)
+            assert current_entry is not None, f"Missing preserved switch {suffix}"
+            assert current_entry.id == original_entry.id
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            _native_login_failed(),
+            (500, HTML_ERROR_BODY),
+            TimeoutError("native timeout"),
+        ],
+    )
+    async def test_setup_native_enabled_login_failure_raises_not_ready(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        override: object,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_native_fail",
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_LOGIN,
+            override,  # type: ignore[arg-type]
+        )
+        shared_session = async_get_clientsession(hass)
+
+        with pytest.raises(
+            ConfigEntryNotReady,
+            match="Failed to authenticate with Dolphin native API",
+        ):
+            await async_setup_entry(hass, entry)
+
+        assert DOMAIN not in hass.data
+        assert not shared_session.closed
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_devices"])) == 1
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 1
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+
+        # Through ConfigEntries.async_setup, ConfigEntryNotReady sets SETUP_RETRY.
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+        assert DOMAIN not in hass.data
+        assert not shared_session.closed
+
+    async def test_options_update_triggers_config_entry_reload(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        initial_coordinator: UpdateCoordinator = hass.data[DOMAIN][
+            init_integration.entry_id
+        ]
+        assert initial_coordinator.native_api is None
+        assert initial_coordinator.native_api_enabled is False
+
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (200, json.dumps([_sample_timer_dict("101")])),
+        )
+
+        with patch.object(
+            hass.config_entries,
+            "async_reload",
+            wraps=hass.config_entries.async_reload,
+        ) as mock_reload:
+            hass.config_entries.async_update_entry(
+                init_integration, options={CONF_ENABLE_NATIVE_API: True}
+            )
+            await hass.async_block_till_done()
+
+            mock_reload.assert_awaited_once_with(init_integration.entry_id)
+            assert init_integration.state is ConfigEntryState.LOADED
+            reloaded_coordinator: UpdateCoordinator = hass.data[DOMAIN][
+                init_integration.entry_id
+            ]
+            assert reloaded_coordinator is not initial_coordinator
+            assert reloaded_coordinator.native_api_enabled is True
+            assert "101" in reloaded_coordinator.data[DEVICE_ID_PRIMARY].timers
+
+            ent_reg = er.async_get(hass)
+            stale_timer_unique_id = (
+                f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+                f"{TIMER_UNIQUE_ID_MARKER}101"
+            )
+            stale_timer = ent_reg.async_get_or_create(
+                Platform.SWITCH,
+                DOMAIN,
+                stale_timer_unique_id,
+                config_entry=init_integration,
+                suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_101",
+            )
+
+            hass.config_entries.async_update_entry(
+                init_integration, options={CONF_ENABLE_NATIVE_API: False}
+            )
+            await hass.async_block_till_done()
+
+            assert mock_reload.await_count == 2
+            disabled_coordinator: UpdateCoordinator = hass.data[DOMAIN][
+                init_integration.entry_id
+            ]
+            assert disabled_coordinator.native_api is None
+            assert disabled_coordinator.native_api_enabled is False
+            assert ent_reg.async_get(stale_timer.entity_id) is None
+
 
 class TestUpdateCoordinator:
     """Tests for UpdateCoordinator helper methods, polling, and recovery."""
@@ -423,3 +784,232 @@ class TestUpdateCoordinator:
         assert recovered_state.state == "electric"
         assert recovered_state.attributes["current_temperature"] == 51.0
         assert recovered_state.attributes["temperature"] == 62.0
+
+    def test_native_api_default_none_and_enabled_property(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+
+        coordinator_default = UpdateCoordinator(hass, mock_config_entry, dolphin, user)
+        assert coordinator_default.native_api is None
+        assert coordinator_default.native_api_enabled is False
+        assert coordinator_default.timers_synced == set()
+
+        native_api = MagicMock(spec=DolphinNative)
+        coordinator_native = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+        assert coordinator_native.native_api is native_api
+        assert coordinator_native.native_api_enabled is True
+        assert coordinator_native.timers_synced == set()
+
+    async def test_coordinator_updates_timers_and_degrades_gracefully_on_none(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_coordinator_native",
+        )
+        entry.add_to_hass(hass)
+
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _sample_timer_dict("101"),
+                        _sample_timer_dict("102", time="20:15:00", label="Night"),
+                    ]
+                ),
+            ),
+        )
+
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        assert set(coordinator.data[DEVICE_ID_PRIMARY].timers.keys()) == {"101", "102"}
+
+        # Subsequent successful poll replaces timers with the updated server list.
+        now = dt_util.utcnow()
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (200, json.dumps([_sample_timer_dict("102", is_active="0")])),
+        )
+        async_fire_time_changed(hass, now + UPDATE_INTERVAL)
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is True
+        assert list(coordinator.data[DEVICE_ID_PRIMARY].timers.keys()) == ["102"]
+        assert coordinator.data[DEVICE_ID_PRIMARY].timers["102"].is_active is False
+
+        # When get_timers returns None (e.g. HTTP 500), log warning, preserve timers,
+        # update /HA/V1/ fields, and do not raise UpdateFailed.
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (500, HTML_ERROR_BODY))
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_PRIMARY, Power="ON", Temperature=50
+        )
+
+        with caplog.at_level(logging.WARNING):
+            async_fire_time_changed(hass, now + UPDATE_INTERVAL * 2)
+            await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is True
+        assert coordinator.data[DEVICE_ID_PRIMARY].power is True
+        assert coordinator.data[DEVICE_ID_PRIMARY].temperature == 50.0
+        assert list(coordinator.data[DEVICE_ID_PRIMARY].timers.keys()) == ["102"]
+        assert f"Failed to fetch timers for device {DEVICE_ID_PRIMARY}" in caplog.text
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_async_update_data_preserves_timers_with_fresh_device_instances(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+        dolphin.update = AsyncMock(
+            side_effect=lambda _u: {DEVICE_ID_PRIMARY: Device(make_main_screen_data())}
+        )
+        timer = Timer(
+            id="101",
+            is_active=True,
+            time="07:30:00",
+            days=["1", "3", "5"],
+            quantity=45,
+            label="Morning",
+        )
+        native_api = MagicMock(spec=DolphinNative)
+        native_api.get_timers = AsyncMock(side_effect=[[timer], None])
+
+        coordinator = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+
+        first_devices = await coordinator._async_update_data()
+        assert first_devices[DEVICE_ID_PRIMARY].timers == {"101": timer}
+        coordinator.async_set_updated_data(first_devices)
+
+        with caplog.at_level(logging.WARNING):
+            second_devices = await coordinator._async_update_data()
+
+        assert second_devices is not first_devices
+        assert second_devices[DEVICE_ID_PRIMARY].timers == {"101": timer}
+        assert f"Failed to fetch timers for device {DEVICE_ID_PRIMARY}" in caplog.text
+
+    async def test_async_update_data_raises_update_failed_before_timers_on_ha_error(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+        dolphin.update = AsyncMock(side_effect=aiohttp.ClientError("boom"))
+        native_api = MagicMock(spec=DolphinNative)
+        native_api.get_timers = AsyncMock()
+
+        coordinator = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+
+        with pytest.raises(UpdateFailed, match="Error communicating with Dolphin API"):
+            await coordinator._async_update_data()
+
+        native_api.get_timers.assert_not_awaited()
+
+    async def test_async_update_data_degrades_gracefully_on_unexpected_exception(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+        dolphin.update = AsyncMock(
+            side_effect=lambda _u: {DEVICE_ID_PRIMARY: Device(make_main_screen_data())}
+        )
+        timer = Timer(
+            id="101",
+            is_active=True,
+            time="07:30:00",
+            days=["1", "3", "5"],
+            quantity=45,
+            label="Morning",
+        )
+        native_api = MagicMock(spec=DolphinNative)
+        native_api.get_timers = AsyncMock(
+            side_effect=[None, [timer], RuntimeError("unexpected timer crash")]
+        )
+
+        coordinator = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+
+        # Initial refresh when coordinator.data is None and get_timers returns None.
+        with caplog.at_level(logging.WARNING):
+            initial_devices = await coordinator._async_update_data()
+        assert initial_devices[DEVICE_ID_PRIMARY].timers == {}
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+        assert f"Failed to fetch timers for device {DEVICE_ID_PRIMARY}" in caplog.text
+
+        # Second update succeeds and populates timers.
+        populated_devices = await coordinator._async_update_data()
+        assert populated_devices[DEVICE_ID_PRIMARY].timers == {"101": timer}
+        assert DEVICE_ID_PRIMARY in coordinator.timers_synced
+        coordinator.async_set_updated_data(populated_devices)
+
+        # Third update raises an unexpected exception from get_timers:
+        # logs warning, preserves previous timers, and returns devices without failing.
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            fallback_devices = await coordinator._async_update_data()
+
+        assert fallback_devices[DEVICE_ID_PRIMARY].timers == {"101": timer}
+        assert (
+            f"Failed to fetch timers for device {DEVICE_ID_PRIMARY}: "
+            "unexpected timer crash"
+        ) in caplog.text
+
+    async def test_async_update_data_empty_timer_list_marks_synced_exception_does_not(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+        dolphin.update = AsyncMock(
+            side_effect=lambda _u: {DEVICE_ID_PRIMARY: Device(make_main_screen_data())}
+        )
+        native_api = MagicMock(spec=DolphinNative)
+        native_api.get_timers = AsyncMock(
+            side_effect=[RuntimeError("initial crash"), []]
+        )
+
+        coordinator = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+
+        # Initial failure leaves device unsynced.
+        first_devices = await coordinator._async_update_data()
+        assert first_devices[DEVICE_ID_PRIMARY].timers == {}
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+
+        # Empty list (non-None) marks device as synced.
+        second_devices = await coordinator._async_update_data()
+        assert second_devices[DEVICE_ID_PRIMARY].timers == {}
+        assert DEVICE_ID_PRIMARY in coordinator.timers_synced

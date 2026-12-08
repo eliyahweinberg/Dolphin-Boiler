@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from ..const import API_AUTH_FAILED, MIN_TEMP
@@ -17,6 +18,15 @@ API_KEY_SHABBAT = "Shabbat"
 API_KEY_FIXED_TEMPERATURE = "fixedTemperature"
 API_KEY_ESTIMATED_TARGET_TIME = "estimatedTargetTime"
 
+TIMER_KEY_ID = "ID"
+TIMER_KEY_IS_ACTIVE = "isActive"
+TIMER_KEY_TIME = "time"
+TIMER_KEY_DAY = "day"
+TIMER_KEY_QUANTITY = "quantity"
+TIMER_KEY_LABEL = "label"
+TIMER_ACTIVE_VALUE = "1"
+TIMER_DAY_SEPARATOR = ","
+
 
 def _to_float(value: Any) -> float | None:
     """Convert int, float, or numeric string to float, or None on invalid input."""
@@ -30,6 +40,76 @@ def _to_float(value: Any) -> float | None:
         except ValueError:
             return None
     return None
+
+
+def _to_int(value: Any) -> int | None:
+    """Convert int or numeric string to int, or None on invalid input."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _to_scalar_str(value: Any) -> str:
+    """Convert str or non-bool int to stripped string, else empty string."""
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        return ""
+    return str(value).strip()
+
+
+@dataclass
+class Timer:
+    """Object holding all information of a Dolphin boiler timer."""
+
+    id: str
+    is_active: bool
+    time: str
+    days: list[str]
+    quantity: int | None
+    label: str = ""
+
+    @property
+    def is_once(self) -> bool:
+        """Return True when the timer has no repeating days."""
+        return len(self.days) == 0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Timer | None:
+        """Parse a Timer object from a Dolphin native API response dict."""
+        if not isinstance(data, dict):
+            return None
+
+        timer_id = _to_scalar_str(data.get(TIMER_KEY_ID))
+        if not timer_id:
+            return None
+
+        raw_active = data.get(TIMER_KEY_IS_ACTIVE, "")
+        if isinstance(raw_active, bool):
+            is_active = raw_active
+        else:
+            is_active = _to_scalar_str(raw_active) == TIMER_ACTIVE_VALUE
+
+        time_str = _to_scalar_str(data.get(TIMER_KEY_TIME))
+        day_str = _to_scalar_str(data.get(TIMER_KEY_DAY))
+        days = [d.strip() for d in day_str.split(TIMER_DAY_SEPARATOR) if d.strip()]
+
+        quantity = _to_int(data.get(TIMER_KEY_QUANTITY))
+        label = _to_scalar_str(data.get(TIMER_KEY_LABEL))
+
+        return cls(
+            id=timer_id,
+            is_active=is_active,
+            time=time_str,
+            days=days,
+            quantity=quantity,
+            label=label,
+        )
 
 
 class User:
@@ -72,6 +152,7 @@ class Device:
         self.shabbat: bool = False
         self.fixedTemperature: bool = False
         self.estimatedTargetTime: str | None = None
+        self.timers: dict[str, Timer] = {}
         if data is not None:
             self.update_from_dict(data)
 

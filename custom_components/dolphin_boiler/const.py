@@ -8,6 +8,7 @@ DEFAULT_DEVICE_NAME = "Dolphin"
 
 CONF_USERNAME = "Username"
 CONF_PASSWORD = "Password"
+CONF_ENABLE_NATIVE_API = "enable_native_api"
 
 UPDATE_INTERVAL = timedelta(seconds=30)
 PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.WATER_HEATER]
@@ -22,3 +23,16 @@ ENERGY_METER_ENABLED = "1"
 ENERGY_METER_DISABLED = "0"
 
 ATTR_ESTIMATED_TARGET_TIME = "estimated_target_time"
+TIMER_UNIQUE_ID_MARKER = "_timer_"
+
+SERVICE_SET_TIMER = "set_timer"
+SERVICE_EDIT_TIMER = "edit_timer"
+SERVICE_DELETE_TIMER = "delete_timer"
+ATTR_TIMER_ID = "timer_id"
+ATTR_DEVICE_NAME = "device_name"
+ATTR_TIME = "time"
+ATTR_DAYS = "days"
+ATTR_IS_ONCE = "is_once"
+ATTR_QUANTITY = "quantity"
+ATTR_LABEL = "label"
+VALID_TIMER_DAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")

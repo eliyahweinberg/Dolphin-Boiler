@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -13,7 +16,28 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dolphin_boiler.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
+from custom_components.dolphin_boiler.API.dolphin_native import (
+    ENDPOINT_LOGIN,
+    DolphinNative,
+)
+from custom_components.dolphin_boiler.API.models import Device, Timer, User
+from custom_components.dolphin_boiler.config_flow import (
+    DolphinOptionsFlow,
+    is_native_api_enabled,
+)
+from custom_components.dolphin_boiler.const import (
+    ATTR_DAYS,
+    ATTR_DEVICE_NAME,
+    ATTR_IS_ONCE,
+    ATTR_QUANTITY,
+    ATTR_TIME,
+    ATTR_TIMER_ID,
+    CONF_ENABLE_NATIVE_API,
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    DOMAIN,
+)
+from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
@@ -21,6 +45,24 @@ from tests.fixtures.api_responses import (
     TEST_PASSWORD,
     TEST_USERNAME,
 )
+
+
+def _schema_defaults(schema: vol.Schema) -> dict[Any, Any]:
+    """Extract default values from a voluptuous schema."""
+    return {
+        key.schema: key.default() if callable(key.default) else key.default
+        for key in schema.schema
+    }
+
+
+def _native_login_ok(token: str = "native-session-token") -> tuple[int, str]:
+    """Return a successful /API/login.php response tuple."""
+    return (200, json.dumps({"sessionToken": token}))
+
+
+def _native_login_failed() -> tuple[int, str]:
+    """Return a failed /API/login.php response tuple."""
+    return (200, json.dumps({"Error": "Invalid authentication"}))
 
 
 class TestConfigFlow:
@@ -39,10 +81,10 @@ class TestConfigFlow:
 
         schema = result["data_schema"]
         assert schema is not None
-        defaults = {key.schema: key.default for key in schema.schema}
-        assert defaults == {
+        assert _schema_defaults(schema) == {
             CONF_USERNAME: vol.UNDEFINED,
             CONF_PASSWORD: vol.UNDEFINED,
+            CONF_ENABLE_NATIVE_API: False,
         }
 
     async def test_user_flow_success_creates_entry_with_trimmed_username(
@@ -53,10 +95,17 @@ class TestConfigFlow:
         mixed_username = "User@Example.com"
         fake_dolphin_cloud.valid_credentials[mixed_username] = TEST_PASSWORD
 
-        with patch(
-            "custom_components.dolphin_boiler.async_setup_entry",
-            new=AsyncMock(return_value=True),
-        ) as mock_setup:
+        with (
+            patch(
+                "custom_components.dolphin_boiler.async_setup_entry",
+                new=AsyncMock(return_value=True),
+            ) as mock_setup,
+            patch.object(
+                DolphinNative,
+                "login",
+                new=AsyncMock(return_value=True),
+            ) as mock_native_login,
+        ):
             init_result = await hass.config_entries.flow.async_init(
                 DOMAIN, context={"source": config_entries.SOURCE_USER}
             )
@@ -75,10 +124,13 @@ class TestConfigFlow:
             CONF_USERNAME: mixed_username,
             CONF_PASSWORD: TEST_PASSWORD,
         }
+        assert result["options"] == {CONF_ENABLE_NATIVE_API: False}
         entry = result["result"]
         assert entry is not None
         assert entry.unique_id == mixed_username.lower()
+        assert is_native_api_enabled(entry) is False
         mock_setup.assert_awaited_once()
+        mock_native_login.assert_not_awaited()
 
         calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])
         assert len(calls) == 1
@@ -86,6 +138,7 @@ class TestConfigFlow:
             "email": mixed_username,
             "password": TEST_PASSWORD,
         }
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
 
     async def test_user_flow_invalid_credentials_shows_auth_error_and_recovers(
         self,
@@ -112,10 +165,10 @@ class TestConfigFlow:
             assert failed_result["errors"] == {"base": "auth"}
             failed_schema = failed_result["data_schema"]
             assert failed_schema is not None
-            preserved = {key.schema: key.default() for key in failed_schema.schema}
-            assert preserved == {
+            assert _schema_defaults(failed_schema) == {
                 CONF_USERNAME: TEST_USERNAME,
                 CONF_PASSWORD: "wrong-password",
+                CONF_ENABLE_NATIVE_API: False,
             }
 
             # Retry with valid password on the same flow
@@ -130,6 +183,7 @@ class TestConfigFlow:
 
         assert recovered_result["type"] is FlowResultType.CREATE_ENTRY
         assert recovered_result["title"] == TEST_USERNAME
+        assert recovered_result["options"] == {CONF_ENABLE_NATIVE_API: False}
 
     @pytest.mark.parametrize(
         "override",
@@ -229,3 +283,985 @@ class TestConfigFlow:
         assert result["type"] is FlowResultType.CREATE_ENTRY
         mock_dolphin_cls.assert_called_once_with(shared_session)
         assert not shared_session.closed
+
+    async def test_user_flow_with_native_api_enabled_success(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ) as mock_setup:
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
+            result = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: f"  {TEST_USERNAME}  ",
+                    CONF_PASSWORD: TEST_PASSWORD,
+                    CONF_ENABLE_NATIVE_API: True,
+                },
+            )
+            await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["title"] == TEST_USERNAME
+        assert result["data"] == {
+            CONF_USERNAME: TEST_USERNAME,
+            CONF_PASSWORD: TEST_PASSWORD,
+        }
+        assert result["options"] == {CONF_ENABLE_NATIVE_API: True}
+        entry = result["result"]
+        assert entry is not None
+        assert is_native_api_enabled(entry) is True
+        mock_setup.assert_awaited_once()
+
+        login_calls = fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)
+        assert len(login_calls) == 1
+        assert login_calls[0].data is not None
+        assert login_calls[0].data["email"] == TEST_USERNAME
+        assert login_calls[0].data["password"] == TEST_PASSWORD
+
+    async def test_user_flow_native_auth_failure_shows_error_and_recovers(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ):
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
+            failed_result = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                    CONF_ENABLE_NATIVE_API: True,
+                },
+            )
+
+            assert failed_result["type"] is FlowResultType.FORM
+            assert failed_result["step_id"] == "user"
+            assert failed_result["errors"] == {"base": "native_auth"}
+            failed_schema = failed_result["data_schema"]
+            assert failed_schema is not None
+            assert _schema_defaults(failed_schema) == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: TEST_PASSWORD,
+                CONF_ENABLE_NATIVE_API: True,
+            }
+
+            fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+            recovered_result = await hass.config_entries.flow.async_configure(
+                failed_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                    CONF_ENABLE_NATIVE_API: True,
+                },
+            )
+            await hass.async_block_till_done()
+
+        assert recovered_result["type"] is FlowResultType.CREATE_ENTRY
+        assert recovered_result["options"] == {CONF_ENABLE_NATIVE_API: True}
+
+    async def test_user_flow_ha_auth_failure_skips_native_login(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        with patch.object(
+            DolphinNative,
+            "login",
+            new=AsyncMock(return_value=True),
+        ) as mock_native_login:
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
+            result = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: "wrong-password",
+                    CONF_ENABLE_NATIVE_API: True,
+                },
+            )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "user"
+        assert result["errors"] == {"base": "auth"}
+        schema = result["data_schema"]
+        assert schema is not None
+        assert _schema_defaults(schema)[CONF_ENABLE_NATIVE_API] is True
+        mock_native_login.assert_not_awaited()
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
+
+
+@pytest.mark.parametrize(
+    ("data", "options", "expected"),
+    [
+        ({CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD}, {}, False),
+        (
+            {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: TEST_PASSWORD,
+                CONF_ENABLE_NATIVE_API: True,
+            },
+            {},
+            True,
+        ),
+        (
+            {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: TEST_PASSWORD,
+                CONF_ENABLE_NATIVE_API: True,
+            },
+            {CONF_ENABLE_NATIVE_API: False},
+            False,
+        ),
+        (
+            {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: TEST_PASSWORD,
+                CONF_ENABLE_NATIVE_API: False,
+            },
+            {CONF_ENABLE_NATIVE_API: True},
+            True,
+        ),
+    ],
+)
+def test_is_native_api_enabled(
+    data: dict[str, Any],
+    options: dict[str, Any],
+    expected: bool,
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=TEST_USERNAME,
+        unique_id=TEST_USERNAME.lower(),
+        data=data,
+        options=options,
+    )
+    assert is_native_api_enabled(entry) is expected
+
+
+class TestOptionsFlow:
+    """Tests for DolphinOptionsFlow."""
+
+    @pytest.mark.parametrize("initial_enabled", [False, True])
+    async def test_options_flow_initial_default_matches_entry(
+        self,
+        hass: HomeAssistant,
+        initial_enabled: bool,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: initial_enabled},
+        )
+        entry.add_to_hass(hass)
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "settings"
+        assert result["errors"] == {}
+        schema = result["data_schema"]
+        assert schema is not None
+        assert _schema_defaults(schema) == {CONF_ENABLE_NATIVE_API: initial_enabled}
+
+    async def test_options_flow_enable_native_api_success(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        mock_config_entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        shared_session = async_get_clientsession(hass)
+
+        init_result = await hass.config_entries.options.async_init(
+            mock_config_entry.entry_id
+        )
+        result = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={CONF_ENABLE_NATIVE_API: True},
+        )
+        await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {CONF_ENABLE_NATIVE_API: True}
+        assert mock_config_entry.options == {CONF_ENABLE_NATIVE_API: True}
+        assert is_native_api_enabled(mock_config_entry) is True
+        assert not shared_session.closed
+
+        login_calls = fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)
+        assert len(login_calls) == 1
+        assert login_calls[0].data is not None
+        assert login_calls[0].data["email"] == TEST_USERNAME
+        assert login_calls[0].data["password"] == TEST_PASSWORD
+
+    async def test_options_flow_enable_native_api_failure_and_recovery(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        mock_config_entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+
+        init_result = await hass.config_entries.options.async_init(
+            mock_config_entry.entry_id
+        )
+        failed_result = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={CONF_ENABLE_NATIVE_API: True},
+        )
+
+        assert failed_result["type"] is FlowResultType.FORM
+        assert failed_result["step_id"] == "settings"
+        assert failed_result["errors"] == {"base": "native_auth"}
+        failed_schema = failed_result["data_schema"]
+        assert failed_schema is not None
+        assert _schema_defaults(failed_schema) == {CONF_ENABLE_NATIVE_API: True}
+        assert is_native_api_enabled(mock_config_entry) is False
+
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        recovered_result = await hass.config_entries.options.async_configure(
+            failed_result["flow_id"],
+            user_input={CONF_ENABLE_NATIVE_API: True},
+        )
+        await hass.async_block_till_done()
+
+        assert recovered_result["type"] is FlowResultType.CREATE_ENTRY
+        assert recovered_result["data"] == {CONF_ENABLE_NATIVE_API: True}
+        assert mock_config_entry.options == {CONF_ENABLE_NATIVE_API: True}
+
+    async def test_options_flow_disable_native_api_skips_login(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+        )
+        entry.add_to_hass(hass)
+
+        with patch.object(
+            DolphinNative,
+            "login",
+            new=AsyncMock(return_value=True),
+        ) as mock_native_login:
+            init_result = await hass.config_entries.options.async_init(entry.entry_id)
+            result = await hass.config_entries.options.async_configure(
+                init_result["flow_id"],
+                user_input={CONF_ENABLE_NATIVE_API: False},
+            )
+            await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {CONF_ENABLE_NATIVE_API: False}
+        assert entry.options == {CONF_ENABLE_NATIVE_API: False}
+        assert is_native_api_enabled(entry) is False
+        mock_native_login.assert_not_awaited()
+        assert fake_dolphin_cloud.calls == []
+
+    @pytest.mark.parametrize(
+        "entry_data",
+        [
+            {},
+            {CONF_USERNAME: TEST_USERNAME},
+            {CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_USERNAME: "", CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_USERNAME: "   ", CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: ""},
+            {CONF_USERNAME: 123, CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: None},
+        ],
+    )
+    async def test_options_flow_missing_credentials_shows_native_auth(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        entry_data: dict[str, Any],
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data=entry_data,
+        )
+        entry.add_to_hass(hass)
+
+        with patch.object(
+            DolphinNative,
+            "login",
+            new=AsyncMock(return_value=True),
+        ) as mock_native_login:
+            init_result = await hass.config_entries.options.async_init(entry.entry_id)
+            result = await hass.config_entries.options.async_configure(
+                init_result["flow_id"],
+                user_input={CONF_ENABLE_NATIVE_API: True},
+            )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "settings"
+        assert result["errors"] == {"base": "native_auth"}
+        mock_native_login.assert_not_awaited()
+        assert fake_dolphin_cloud.calls == []
+
+
+def _setup_loaded_entry(
+    hass: HomeAssistant,
+    *,
+    native_enabled: bool = True,
+    with_native_api: bool = True,
+    devices: dict[str, tuple[str, dict[str, Timer]]] | None = None,
+) -> tuple[MockConfigEntry, UpdateCoordinator, AsyncMock | None]:
+    """Create a MockConfigEntry and register a loaded UpdateCoordinator in hass.data."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=TEST_USERNAME,
+        unique_id=TEST_USERNAME.lower(),
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options={CONF_ENABLE_NATIVE_API: native_enabled},
+    )
+    entry.add_to_hass(hass)
+
+    device_specs = (
+        {"DEV_001": ("Main Boiler", {})} if devices is None else devices
+    )
+    user = User()
+    user.email = TEST_USERNAME
+    user.device = [
+        {"deviceName": dev_id, "nickname": nickname}
+        for dev_id, (nickname, _) in device_specs.items()
+    ]
+
+    native_api: AsyncMock | None = None
+    if with_native_api:
+        native_api = AsyncMock(spec=DolphinNative)
+        native_api.set_timer = AsyncMock(return_value=True)
+        native_api.edit_timer = AsyncMock(return_value=True)
+        native_api.delete_timer = AsyncMock(return_value=True)
+
+    coordinator = UpdateCoordinator(
+        hass,
+        entry,
+        MagicMock(),
+        user,
+        native_api=native_api,
+    )
+    coordinator.data = {}
+    for dev_id, (_, timers) in device_specs.items():
+        dev = Device()
+        dev.timers = dict(timers)
+        coordinator.data[dev_id] = dev
+    coordinator.async_refresh = AsyncMock()  # type: ignore[method-assign]
+
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    return entry, coordinator, native_api
+
+
+def _timer_select_options(schema: vol.Schema) -> list[dict[str, str]]:
+    """Extract SelectSelector options for ATTR_TIMER_ID from a schema."""
+    for key, validator in schema.schema.items():
+        if key.schema == ATTR_TIMER_ID:
+            return list(validator.config["options"])
+    raise AssertionError(f"{ATTR_TIMER_ID} not found in schema")
+
+
+class TestOptionsFlowMenuAndTimers:
+    """Tests for the menu-based DolphinOptionsFlow timer management."""
+
+    async def test_menu_without_timers_omits_edit_and_delete(
+        self, hass: HomeAssistant
+    ) -> None:
+        entry, _, _ = _setup_loaded_entry(hass)
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+
+        assert result["type"] is FlowResultType.MENU
+        assert result["step_id"] == "init"
+        assert result["menu_options"] == ["settings", "add_timer"]
+
+    async def test_menu_with_timers_includes_edit_and_delete(
+        self, hass: HomeAssistant
+    ) -> None:
+        timer = Timer(
+            id="t1",
+            is_active=True,
+            time="07:30:00",
+            days=["Sun", "Mon"],
+            quantity=55,
+            label="Morning",
+        )
+        entry, _, _ = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", {"t1": timer})},
+        )
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+
+        assert result["type"] is FlowResultType.MENU
+        assert result["step_id"] == "init"
+        assert result["menu_options"] == [
+            "settings",
+            "add_timer",
+            "edit_timer",
+            "delete_timer",
+        ]
+
+    @pytest.mark.parametrize(
+        ("native_enabled", "with_native_api", "devices"),
+        [
+            (False, True, {"DEV_001": ("Main", {})}),
+            (True, False, {"DEV_001": ("Main", {})}),
+            (True, True, {}),
+        ],
+    )
+    async def test_init_jumps_to_settings_when_native_api_or_data_unavailable(
+        self,
+        hass: HomeAssistant,
+        native_enabled: bool,
+        with_native_api: bool,
+        devices: dict[str, tuple[str, dict[str, Timer]]],
+    ) -> None:
+        entry, _, _ = _setup_loaded_entry(
+            hass,
+            native_enabled=native_enabled,
+            with_native_api=with_native_api,
+            devices=devices,
+        )
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "settings"
+
+    async def test_menu_to_settings_disable_native_api(
+        self, hass: HomeAssistant
+    ) -> None:
+        entry, _, _ = _setup_loaded_entry(hass)
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert menu_result["type"] is FlowResultType.MENU
+
+        settings_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "settings"},
+        )
+        assert settings_form["type"] is FlowResultType.FORM
+        assert settings_form["step_id"] == "settings"
+
+        done = await hass.config_entries.options.async_configure(
+            settings_form["flow_id"],
+            user_input={CONF_ENABLE_NATIVE_API: False},
+        )
+        await hass.async_block_till_done()
+
+        assert done["type"] is FlowResultType.CREATE_ENTRY
+        assert done["data"] == {CONF_ENABLE_NATIVE_API: False}
+        assert entry.options == {CONF_ENABLE_NATIVE_API: False}
+
+    async def test_add_timer_single_device_auto_selected_and_success(
+        self, hass: HomeAssistant
+    ) -> None:
+        entry, coordinator, native_api = _setup_loaded_entry(hass)
+        assert native_api is not None
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_timer"},
+        )
+
+        assert add_form["type"] is FlowResultType.FORM
+        assert add_form["step_id"] == "add_timer"
+        schema = add_form["data_schema"]
+        assert schema is not None
+        defaults = _schema_defaults(schema)
+        assert ATTR_DEVICE_NAME not in defaults
+        assert defaults == {
+            ATTR_TIME: "07:00:00",
+            ATTR_DAYS: [],
+            ATTR_IS_ONCE: False,
+            ATTR_QUANTITY: 55,
+        }
+
+        result = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_TIME: "06:30:00",
+                ATTR_DAYS: ["Sun", "Tue"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 60,
+            },
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "timer_added"
+        native_api.set_timer.assert_awaited_once_with(
+            "DEV_001", "06:30:00", ["Sun", "Tue"], False, 60
+        )
+        coordinator.async_refresh.assert_awaited_once()
+
+    async def test_add_timer_multi_device_selector(
+        self, hass: HomeAssistant
+    ) -> None:
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass,
+            devices={
+                "DEV_001": ("Main Boiler", {}),
+                "DEV_002": ("Guest Boiler", {}),
+            },
+        )
+        assert native_api is not None
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_timer"},
+        )
+
+        schema = add_form["data_schema"]
+        assert schema is not None
+        assert _schema_defaults(schema)[ATTR_DEVICE_NAME] == "DEV_001"
+
+        result = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_DEVICE_NAME: "DEV_002",
+                ATTR_TIME: "20:15:00",
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: True,
+                ATTR_QUANTITY: 2,
+            },
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "timer_added"
+        native_api.set_timer.assert_awaited_once_with(
+            "DEV_002", "20:15:00", [], True, 2
+        )
+        coordinator.async_refresh.assert_awaited_once()
+
+    @pytest.mark.parametrize(
+        ("user_input", "expected_error"),
+        [
+            (
+                {
+                    ATTR_TIME: "07:30:00",
+                    ATTR_DAYS: [],
+                    ATTR_IS_ONCE: False,
+                    ATTR_QUANTITY: 55,
+                },
+                "days_required",
+            ),
+            (
+                {
+                    ATTR_TIME: "7:30",
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_IS_ONCE: False,
+                    ATTR_QUANTITY: 55,
+                },
+                "invalid_time",
+            ),
+            (
+                {
+                    ATTR_TIME: "07:30:00",
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_IS_ONCE: False,
+                    ATTR_QUANTITY: 55.5,
+                },
+                "invalid_quantity",
+            ),
+        ],
+    )
+    async def test_add_timer_validation_errors(
+        self,
+        hass: HomeAssistant,
+        user_input: dict[str, Any],
+        expected_error: str,
+    ) -> None:
+        entry, coordinator, native_api = _setup_loaded_entry(hass)
+        assert native_api is not None
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_timer"},
+        )
+        result = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input=user_input,
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "add_timer"
+        assert result["errors"] == {"base": expected_error}
+        native_api.set_timer.assert_not_awaited()
+        coordinator.async_refresh.assert_not_awaited()
+
+    async def test_add_timer_api_failure_preserves_input_and_recovers(
+        self, hass: HomeAssistant
+    ) -> None:
+        entry, coordinator, native_api = _setup_loaded_entry(hass)
+        assert native_api is not None
+        native_api.set_timer.return_value = False
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_timer"},
+        )
+        failed = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_TIME: "08:45:00",
+                ATTR_DAYS: ["Mon", "Wed"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 50,
+            },
+        )
+
+        assert failed["type"] is FlowResultType.FORM
+        assert failed["step_id"] == "add_timer"
+        assert failed["errors"] == {"base": "timer_action_failed"}
+        failed_schema = failed["data_schema"]
+        assert failed_schema is not None
+        assert _schema_defaults(failed_schema) == {
+            ATTR_TIME: "08:45:00",
+            ATTR_DAYS: ["Mon", "Wed"],
+            ATTR_IS_ONCE: False,
+            ATTR_QUANTITY: 50.0,
+        }
+        coordinator.async_refresh.assert_not_awaited()
+
+        native_api.set_timer.return_value = True
+        recovered = await hass.config_entries.options.async_configure(
+            failed["flow_id"],
+            user_input={
+                ATTR_TIME: "08:45:00",
+                ATTR_DAYS: ["Mon", "Wed"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 50,
+            },
+        )
+
+        assert recovered["type"] is FlowResultType.ABORT
+        assert recovered["reason"] == "timer_added"
+        coordinator.async_refresh.assert_awaited_once()
+
+    async def test_edit_timer_prefills_normalizes_and_updates(
+        self, hass: HomeAssistant
+    ) -> None:
+        timer_one = Timer(
+            id="t1",
+            is_active=True,
+            time="7:30",
+            days=["Sun", "InvalidDay", "Fri"],
+            quantity=58,
+            label="Morning",
+        )
+        timer_two = Timer(
+            id="t2",
+            is_active=False,
+            time="19:00:00",
+            days=[],
+            quantity=2,
+            label="",
+        )
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass,
+            devices={
+                "AA:BB:CC": ("Main Boiler", {"t1": timer_one}),
+                "DD:EE:FF": ("Guest Boiler", {"t2": timer_two}),
+            },
+        )
+        assert native_api is not None
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        select_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "edit_timer"},
+        )
+
+        assert select_form["type"] is FlowResultType.FORM
+        assert select_form["step_id"] == "edit_timer"
+        select_schema = select_form["data_schema"]
+        assert select_schema is not None
+        options = _timer_select_options(select_schema)
+        assert len(options) == 2
+        assert "Main Boiler (AA:BB:CC):" in options[0]["label"]
+        assert "07:30" in options[0]["label"]
+        assert "Morning" in options[0]["label"]
+        assert "58°C" in options[0]["label"]
+        assert "Guest Boiler (DD:EE:FF):" in options[1]["label"]
+        assert "Once" in options[1]["label"]
+        assert "2 showers" in options[1]["label"]
+
+        details_form = await hass.config_entries.options.async_configure(
+            select_form["flow_id"],
+            user_input={ATTR_TIMER_ID: options[0]["value"]},
+        )
+
+        assert details_form["type"] is FlowResultType.FORM
+        assert details_form["step_id"] == "edit_timer_details"
+        details_schema = details_form["data_schema"]
+        assert details_schema is not None
+        assert _schema_defaults(details_schema) == {
+            ATTR_TIME: "07:30:00",
+            ATTR_DAYS: ["Sun", "Fri"],
+            ATTR_IS_ONCE: False,
+            ATTR_QUANTITY: 58,
+        }
+
+        # Validation error on edit_timer_details
+        invalid_edit = await hass.config_entries.options.async_configure(
+            details_form["flow_id"],
+            user_input={
+                ATTR_TIME: "07:30:00",
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 58,
+            },
+        )
+        assert invalid_edit["type"] is FlowResultType.FORM
+        assert invalid_edit["step_id"] == "edit_timer_details"
+        assert invalid_edit["errors"] == {"base": "days_required"}
+
+        # API failure on edit_timer_details preserves input
+        native_api.edit_timer.return_value = False
+        failed_edit = await hass.config_entries.options.async_configure(
+            invalid_edit["flow_id"],
+            user_input={
+                ATTR_TIME: "09:15:00",
+                ATTR_DAYS: ["Mon"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 62,
+            },
+        )
+        assert failed_edit["type"] is FlowResultType.FORM
+        assert failed_edit["step_id"] == "edit_timer_details"
+        assert failed_edit["errors"] == {"base": "timer_action_failed"}
+        failed_schema = failed_edit["data_schema"]
+        assert failed_schema is not None
+        assert _schema_defaults(failed_schema) == {
+            ATTR_TIME: "09:15:00",
+            ATTR_DAYS: ["Mon"],
+            ATTR_IS_ONCE: False,
+            ATTR_QUANTITY: 62.0,
+        }
+
+        # Retry succeeds
+        native_api.edit_timer.return_value = True
+        updated = await hass.config_entries.options.async_configure(
+            failed_edit["flow_id"],
+            user_input={
+                ATTR_TIME: "09:15:00",
+                ATTR_DAYS: ["Mon"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 62,
+            },
+        )
+
+        assert updated["type"] is FlowResultType.ABORT
+        assert updated["reason"] == "timer_updated"
+        native_api.edit_timer.assert_awaited_with(
+            "t1", "AA:BB:CC", "09:15:00", ["Mon"], False, 62
+        )
+        coordinator.async_refresh.assert_awaited_once()
+
+    async def test_edit_timer_aborts_when_timer_disappears(
+        self, hass: HomeAssistant
+    ) -> None:
+        timer = Timer(
+            id="t1",
+            is_active=True,
+            time="07:00",
+            days=["Sun"],
+            quantity=55,
+        )
+        entry, coordinator, _ = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", {"t1": timer})},
+        )
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        select_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "edit_timer"},
+        )
+        select_schema = select_form["data_schema"]
+        assert select_schema is not None
+        timer_key = _timer_select_options(select_schema)[0]["value"]
+
+        details_form = await hass.config_entries.options.async_configure(
+            select_form["flow_id"],
+            user_input={ATTR_TIMER_ID: timer_key},
+        )
+        assert details_form["step_id"] == "edit_timer_details"
+
+        # Simulate timer deleted externally before submit
+        coordinator.data["DEV_001"].timers.clear()
+
+        result = await hass.config_entries.options.async_configure(
+            details_form["flow_id"],
+            user_input={
+                ATTR_TIME: "07:00:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 55,
+            },
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "timer_not_found"
+
+    async def test_delete_timer_failure_recovery_and_success(
+        self, hass: HomeAssistant
+    ) -> None:
+        timer = Timer(
+            id="t99",
+            is_active=True,
+            time="06:00:00",
+            days=["Sun", "Mon"],
+            quantity=1,
+        )
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", {"t99": timer})},
+        )
+        assert native_api is not None
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        delete_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "delete_timer"},
+        )
+        assert delete_form["type"] is FlowResultType.FORM
+        assert delete_form["step_id"] == "delete_timer"
+        delete_schema = delete_form["data_schema"]
+        assert delete_schema is not None
+        options = _timer_select_options(delete_schema)
+        assert "1 shower" in options[0]["label"]
+        assert "Main Boiler:" not in options[0]["label"]
+        timer_key = options[0]["value"]
+
+        native_api.delete_timer.return_value = False
+        failed = await hass.config_entries.options.async_configure(
+            delete_form["flow_id"],
+            user_input={ATTR_TIMER_ID: timer_key},
+        )
+        assert failed["type"] is FlowResultType.FORM
+        assert failed["step_id"] == "delete_timer"
+        assert failed["errors"] == {"base": "timer_action_failed"}
+        coordinator.async_refresh.assert_not_awaited()
+
+        native_api.delete_timer.return_value = True
+        deleted = await hass.config_entries.options.async_configure(
+            failed["flow_id"],
+            user_input={ATTR_TIMER_ID: timer_key},
+        )
+        assert deleted["type"] is FlowResultType.ABORT
+        assert deleted["reason"] == "timer_deleted"
+        native_api.delete_timer.assert_awaited_with("t99")
+        coordinator.async_refresh.assert_awaited_once()
+
+    async def test_timer_steps_abort_when_unavailable_or_empty(
+        self, hass: HomeAssistant
+    ) -> None:
+        entry, coordinator, _ = _setup_loaded_entry(hass)
+
+        flow = DolphinOptionsFlow()
+        flow.hass = hass
+        flow.handler = entry.entry_id
+        with patch.object(
+            DolphinOptionsFlow, "config_entry", new=entry, create=True
+        ):
+            edit_empty = await flow.async_step_edit_timer()
+            assert edit_empty["type"] is FlowResultType.ABORT
+            assert edit_empty["reason"] == "no_timers"
+
+            delete_empty = await flow.async_step_delete_timer()
+            assert delete_empty["type"] is FlowResultType.ABORT
+            assert delete_empty["reason"] == "no_timers"
+
+            coordinator.native_api = None
+            add_unavail = await flow.async_step_add_timer()
+            assert add_unavail["type"] is FlowResultType.ABORT
+            assert add_unavail["reason"] == "native_api_unavailable"
+
+            # Direct bool quantity check
+            coordinator.native_api = AsyncMock(spec=DolphinNative)
+            bool_qty = await flow.async_step_add_timer(
+                {
+                    ATTR_TIME: "07:00:00",
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_IS_ONCE: False,
+                    ATTR_QUANTITY: True,
+                }
+            )
+            assert bool_qty["type"] is FlowResultType.FORM
+            assert bool_qty["errors"] == {"base": "invalid_quantity"}
+
+
+def test_strings_and_english_translations_in_sync() -> None:
+    """Verify strings.json and translations/en.json are valid JSON and identical."""
+    component_dir = (
+        Path(__file__).resolve().parent.parent
+        / "custom_components"
+        / "dolphin_boiler"
+    )
+    strings_data = json.loads((component_dir / "strings.json").read_text("utf-8"))
+    en_data = json.loads(
+        (component_dir / "translations" / "en.json").read_text("utf-8")
+    )
+
+    assert strings_data == en_data
+    options = strings_data["options"]
+    assert set(options["step"].keys()) == {
+        "init",
+        "settings",
+        "add_timer",
+        "edit_timer",
+        "edit_timer_details",
+        "delete_timer",
+    }
+    assert set(options["step"]["init"]["menu_options"].keys()) == {
+        "settings",
+        "add_timer",
+        "edit_timer",
+        "delete_timer",
+    }
+    assert set(options["error"].keys()) == {
+        "native_auth",
+        "days_required",
+        "invalid_time",
+        "invalid_quantity",
+        "timer_action_failed",
+    }
+    assert set(options["abort"].keys()) == {
+        "native_api_unavailable",
+        "no_timers",
+        "timer_not_found",
+        "timer_added",
+        "timer_updated",
+        "timer_deleted",
+    }

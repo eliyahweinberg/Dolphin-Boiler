@@ -1,0 +1,137 @@
+set_timer:
+  name: Set timer
+  description: Create a new Dolphin boiler timer.
+  fields:
+    device_name:
+      name: Device name
+      description: Dolphin device identifier (optional when only one device is configured).
+      required: false
+      example: "DOLPHIN_001"
+      selector:
+        text:
+    time:
+      name: Time
+      description: Scheduled start time in HH:MM or HH:MM:SS (24-hour format).
+      required: true
+      example: "07:30"
+      selector:
+        time:
+    days:
+      name: Days
+      description: Days of the week for recurring timers (required unless is_once is true).
+      required: false
+      example:
+        - Sun
+        - Tue
+        - Thu
+      selector:
+        select:
+          multiple: true
+          options:
+            - Sun
+            - Mon
+            - Tue
+            - Wed
+            - Thu
+            - Fri
+            - Sat
+    is_once:
+      name: Run once
+      description: Run the timer once instead of repeating weekly.
+      required: false
+      default: false
+      selector:
+        boolean:
+    quantity:
+      name: Quantity
+      description: Shower count (1–6) or target water temperature (37–71°C).
+      required: true
+      example: 55
+      selector:
+        number:
+          min: 1
+          max: 71
+          step: 1
+          mode: box
+
+edit_timer:
+  name: Edit timer
+  description: Update an existing Dolphin boiler timer.
+  fields:
+    timer_id:
+      name: Timer ID
+      description: Identifier of the timer to update.
+      required: true
+      example: "101"
+      selector:
+        text:
+    device_name:
+      name: Device name
+      description: Dolphin device identifier (optional when only one device is configured).
+      required: false
+      example: "DOLPHIN_001"
+      selector:
+        text:
+    time:
+      name: Time
+      description: Scheduled start time in HH:MM or HH:MM:SS (24-hour format).
+      required: true
+      example: "07:30"
+      selector:
+        time:
+    days:
+      name: Days
+      description: Days of the week for recurring timers (required unless is_once is true).
+      required: false
+      example:
+        - Sun
+        - Tue
+        - Thu
+      selector:
+        select:
+          multiple: true
+          options:
+            - Sun
+            - Mon
+            - Tue
+            - Wed
+            - Thu
+            - Fri
+            - Sat
+    is_once:
+      name: Run once
+      description: Run the timer once instead of repeating weekly.
+      required: false
+      default: false
+      selector:
+        boolean:
+    quantity:
+      name: Quantity
+      description: Shower count (1–6) or target water temperature (37–71°C).
+      required: true
+      example: 55
+      selector:
+        number:
+          min: 1
+          max: 71
+          step: 1
+          mode: box
+
+delete_timer:
+  name: Delete timer
+  description: Delete an existing Dolphin boiler timer.
+  fields:
+    timer_id:
+      name: Timer ID
+      description: Identifier of the timer to delete.
+      required: true
+      example: "101"
+      selector:
+        text:
+    device_name:
+      name: Device name
+      description: Dolphin device identifier (optional when only one device is configured).
+      required: false
+      example: "DOLPHIN_001"
+      selector:
+        text:

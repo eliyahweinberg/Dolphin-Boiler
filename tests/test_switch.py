@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import pytest
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from homeassistant.const import (
@@ -14,18 +16,40 @@ from homeassistant.const import (
     STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
+    Platform,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dolphin_boiler.const import DOMAIN
+from custom_components.dolphin_boiler.API.dolphin_native import (
+    ENDPOINT_DISABLE_TIMER,
+    ENDPOINT_ENABLE_TIMER,
+    ENDPOINT_GET_TIMERS,
+    ENDPOINT_LOGIN,
+)
+from custom_components.dolphin_boiler.API.models import Timer
+from custom_components.dolphin_boiler.const import (
+    ATTR_DAYS,
+    ATTR_IS_ONCE,
+    ATTR_LABEL,
+    ATTR_QUANTITY,
+    ATTR_TIME,
+    ATTR_TIMER_ID,
+    CONF_ENABLE_NATIVE_API,
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    DOMAIN,
+    TIMER_UNIQUE_ID_MARKER,
+)
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from custom_components.dolphin_boiler.switch import (
     DropSwitch,
     FixedTemperature,
     ShabbatSwitch,
+    TimerSwitch,
     async_setup_entry,
 )
 from tests.conftest import FakeDolphinCloud
@@ -34,6 +58,9 @@ from tests.fixtures.api_responses import (
     DEFAULT_SHOWER_TEMPERATURES,
     DEVICE_ID_PRIMARY,
     DEVICE_NICKNAME_PRIMARY,
+    HTML_ERROR_BODY,
+    TEST_PASSWORD,
+    TEST_USERNAME,
 )
 
 SHABBAT_ENTITY_ID = f"switch.{DEVICE_ID_PRIMARY.lower()}_sabbath_mode"
@@ -342,3 +369,554 @@ async def test_switch_missing_data_and_edge_guards(
     added: list[Any] = []
     await async_setup_entry(hass, init_integration, added.extend)
     assert added == []
+
+
+def _timer_payload(
+    timer_id: str,
+    *,
+    is_active: str = "1",
+    time: str = "07:30:00",
+    day: str = "Sun,Tue",
+    quantity: str = "45",
+    label: str = "Morning",
+) -> dict[str, Any]:
+    return {
+        "ID": timer_id,
+        "isActive": is_active,
+        "time": time,
+        "day": day,
+        "quantity": quantity,
+        "label": label,
+    }
+
+
+def _timer_entity_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
+    return f"switch.{device.lower()}{TIMER_UNIQUE_ID_MARKER}{timer_id}"
+
+
+async def _setup_native_entry(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    timers: list[dict[str, Any]],
+) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=TEST_USERNAME,
+        unique_id=TEST_USERNAME.lower(),
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options={CONF_ENABLE_NATIVE_API: True},
+        entry_id="dolphin_native_switch_test",
+    )
+    entry.add_to_hass(hass)
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_LOGIN, (200, json.dumps({"sessionToken": "native-token"}))
+    )
+    fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps(timers)))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_timer_switch_not_created_when_native_api_disabled(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+) -> None:
+    """No TimerSwitch entities or listener are registered when native API is off."""
+    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    assert coordinator.native_api_enabled is False
+    ent_reg = er.async_get(hass)
+    timer_entries = [
+        e
+        for e in er.async_entries_for_config_entry(ent_reg, init_integration.entry_id)
+        if TIMER_UNIQUE_ID_MARKER in e.unique_id
+    ]
+    assert timer_entries == []
+
+    # Updating coordinator.data with timers still creates no TimerSwitch entities.
+    coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+        id="999",
+        is_active=True,
+        time="08:00:00",
+        days=["Sun"],
+        quantity=40,
+        label="Ignored",
+    )
+    coordinator.async_set_updated_data(coordinator.data)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(_timer_entity_id("999")) is None
+
+
+async def test_timer_switch_registration_attributes_and_toggling(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """TimerSwitch exposes attributes, naming, device link, and enable/disable."""
+    initial_timers = [
+        _timer_payload(
+            "101",
+            is_active="1",
+            time="07:30:00",
+            day="Sun,Tue",
+            quantity="45",
+            label="Morning",
+        ),
+        _timer_payload(
+            "102",
+            is_active="0",
+            time="19:45:00",
+            day="",
+            quantity="60",
+            label="",
+        ),
+    ]
+    entry = await _setup_native_entry(hass, fake_dolphin_cloud, initial_timers)
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        ent_reg = er.async_get(hass)
+        dev_reg = dr.async_get(hass)
+
+        e1 = _timer_entity_id("101")
+        e2 = _timer_entity_id("102")
+
+        reg1 = ent_reg.async_get(e1)
+        reg2 = ent_reg.async_get(e2)
+        assert reg1 is not None
+        assert reg2 is not None
+        expected_uid = (
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+            f"{TIMER_UNIQUE_ID_MARKER}101"
+        )
+        assert reg1.unique_id == expected_uid
+        assert reg1.device_id is not None
+        device = dev_reg.async_get(reg1.device_id)
+        assert device is not None
+        assert device.name == DEVICE_NICKNAME_PRIMARY
+
+        state1 = hass.states.get(e1)
+        state2 = hass.states.get(e2)
+        assert state1 is not None
+        assert state2 is not None
+        assert state1.state == STATE_ON
+        assert state2.state == STATE_OFF
+        assert state1.attributes["icon"] == "mdi:timer-outline"
+        assert state1.attributes["friendly_name"] in {
+            "Timer Morning",
+            f"{DEVICE_NICKNAME_PRIMARY} Timer Morning",
+        }
+        assert state2.attributes["friendly_name"] in {
+            "Timer 19:45",
+            f"{DEVICE_NICKNAME_PRIMARY} Timer 19:45",
+        }
+        assert state1.attributes[ATTR_TIMER_ID] == "101"
+        assert state1.attributes[ATTR_TIME] == "07:30:00"
+        assert state1.attributes[ATTR_DAYS] == ["Sun", "Tue"]
+        assert state1.attributes[ATTR_IS_ONCE] is False
+        assert state1.attributes[ATTR_QUANTITY] == 45
+        assert state1.attributes[ATTR_LABEL] == "Morning"
+        assert state2.attributes[ATTR_IS_ONCE] is True
+        assert state2.attributes[ATTR_DAYS] == []
+
+        # Failed disableTimer raises HomeAssistantError and keeps state ON.
+        fake_dolphin_cloud.set_error(ENDPOINT_DISABLE_TIMER, (500, HTML_ERROR_BODY))
+        with pytest.raises(HomeAssistantError, match="Failed to disable timer '101'"):
+            await hass.services.async_call(
+                SWITCH_DOMAIN,
+                SERVICE_TURN_OFF,
+                {ATTR_ENTITY_ID: e1},
+                blocking=True,
+            )
+        await hass.async_block_till_done()
+        assert coordinator.data[DEVICE_ID_PRIMARY].timers["101"].is_active is True
+        assert hass.states.get(e1).state == STATE_ON  # type: ignore[union-attr]
+
+        # Turning off timer 101 calls disableTimer.php and sets state OFF.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_DISABLE_TIMER, (200, json.dumps({"Success": "done"}))
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _timer_payload("101", is_active="0"),
+                        initial_timers[1],
+                    ]
+                ),
+            ),
+        )
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: e1},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+        disable_calls = fake_dolphin_cloud.get_calls(ENDPOINT_DISABLE_TIMER)
+        assert len(disable_calls) == 2
+        assert disable_calls[1].data is not None
+        assert disable_calls[1].data["ID"] == "101"
+        assert hass.states.get(e1).state == STATE_OFF  # type: ignore[union-attr]
+
+        # Failed enableTimer raises HomeAssistantError and leaves state OFF.
+        fake_dolphin_cloud.set_error(ENDPOINT_ENABLE_TIMER, (500, HTML_ERROR_BODY))
+        with pytest.raises(HomeAssistantError, match="Failed to enable timer '102'"):
+            await hass.services.async_call(
+                SWITCH_DOMAIN,
+                SERVICE_TURN_ON,
+                {ATTR_ENTITY_ID: e2},
+                blocking=True,
+            )
+        await hass.async_block_till_done()
+        assert coordinator.data[DEVICE_ID_PRIMARY].timers["102"].is_active is False
+        assert hass.states.get(e2).state == STATE_OFF  # type: ignore[union-attr]
+
+        # Successful enableTimer on 102 turns it ON and refreshes immediately.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_ENABLE_TIMER, (200, json.dumps({"Success": "done"}))
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _timer_payload("101", is_active="0"),
+                        _timer_payload(
+                            "102",
+                            is_active="1",
+                            time="19:45:00",
+                            day="",
+                            quantity="60",
+                            label="",
+                        ),
+                    ]
+                ),
+            ),
+        )
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: e2},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+        enable_calls = fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_TIMER)
+        assert len(enable_calls) == 2
+        assert enable_calls[1].data is not None
+        assert enable_calls[1].data["ID"] == "102"
+        assert hass.states.get(e2).state == STATE_ON  # type: ignore[union-attr]
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_timer_switch_dynamic_add_and_remove(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dynamically add new TimerSwitch entities and remove deleted ones."""
+    entry = await _setup_native_entry(
+        hass,
+        fake_dolphin_cloud,
+        [
+            _timer_payload("101"),
+            _timer_payload("102", label="Evening", time="20:00:00"),
+        ],
+    )
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        ent_reg = er.async_get(hass)
+
+        assert hass.states.get(_timer_entity_id("101")) is not None
+        assert hass.states.get(_timer_entity_id("102")) is not None
+        assert hass.states.get(_timer_entity_id("103")) is None
+
+        # Refresh with 101 removed and 103 added -> 103 added, 101 removed.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _timer_payload("102", label="Evening", time="20:00:00"),
+                        _timer_payload("103", label="Noon", time="12:00:00"),
+                    ]
+                ),
+            ),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert ent_reg.async_get(_timer_entity_id("101")) is None
+        assert hass.states.get(_timer_entity_id("101")) is None
+        assert hass.states.get(_timer_entity_id("102")) is not None
+        assert ent_reg.async_get(_timer_entity_id("103")) is not None
+        state_103 = hass.states.get(_timer_entity_id("103"))
+        assert state_103 is not None
+        assert state_103.state == STATE_ON
+
+        # Missing from ent_reg lookup -> fallback schedules entity.async_remove().
+        removed_calls: list[TimerSwitch] = []
+        orig_async_remove = TimerSwitch.async_remove
+
+        async def _spy_remove(self: TimerSwitch, *, force_remove: bool = False) -> None:
+            removed_calls.append(self)
+            await orig_async_remove(self, force_remove=force_remove)
+
+        monkeypatch.setattr(ent_reg, "async_get_entity_id", lambda *_args: None)
+        monkeypatch.setattr(TimerSwitch, "async_remove", _spy_remove)
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps([_timer_payload("102", label="Evening", time="20:00:00")]),
+            ),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert len(removed_calls) == 1
+        assert removed_calls[0]._timer_id == "103"
+        state_103_after = hass.states.get(_timer_entity_id("103"))
+        assert state_103_after is None or state_103_after.state == STATE_UNAVAILABLE
+
+        # None coordinator.data leaves remaining timer entities untouched.
+        none_data: Any = None
+        coordinator.async_set_updated_data(none_data)
+        await hass.async_block_till_done()
+        assert ent_reg.async_get(_timer_entity_id("102")) is not None
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_timer_switch_missing_timer_and_native_disabled_guards(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TimerSwitch handles missing timer data, fallback name, and native_api=None."""
+    entry = await _setup_native_entry(
+        hass, fake_dolphin_cloud, [_timer_payload("101")]
+    )
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        timer_switch = TimerSwitch(
+            hass=hass,
+            coordinator=coordinator,
+            device=DEVICE_ID_PRIMARY,
+            timer_id="999",
+        )
+        monkeypatch.setattr(timer_switch, "async_write_ha_state", lambda: None)
+
+        assert timer_switch.name == "Timer 999"
+        assert timer_switch.available is False
+        assert timer_switch.is_on is False
+        assert timer_switch.extra_state_attributes == {}
+
+        # Empty label and empty time falls back to Timer <id>.
+        coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+            id="999", is_active=True, time="", days=[], quantity=30, label=""
+        )
+        assert timer_switch.name == "Timer 999"
+        assert timer_switch.available is True
+        assert timer_switch.is_on is True
+
+        # Empty label with 1-digit hour formats cleanly without trailing colon.
+        coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+            id="999", is_active=True, time="7:30:00", days=[], quantity=30, label=""
+        )
+        assert timer_switch.name == "Timer 7:30"
+        coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+            id="999", is_active=True, time="7:30", days=[], quantity=30, label=""
+        )
+        assert timer_switch.name == "Timer 7:30"
+        coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+            id="999", is_active=True, time="7", days=[], quantity=30, label=""
+        )
+        assert timer_switch.name == "Timer 7"
+
+        # Native API disabled -> unavailable and turn_on/off return early.
+        coordinator.native_api = None
+        assert timer_switch.available is False
+        await timer_switch.async_turn_on()
+        await timer_switch.async_turn_off()
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
+    hass: HomeAssistant,
+) -> None:
+    """Startup removes orphan timer entries only for synced devices."""
+    device_name = "MY_TIMER_BOILER"
+    cloud = FakeDolphinCloud(
+        devices=[{"deviceName": device_name, "nickname": "Timer Boiler"}]
+    )
+
+    with patch.object(aiohttp.ClientSession, "request", new=cloud.request_context):
+        # Case 1: Synced device removes orphans without touching non-timer switches.
+        synced_entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_startup_orphan_synced",
+        )
+        synced_entry.add_to_hass(hass)
+        ent_reg = er.async_get(hass)
+        orphan_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            config_entry=synced_entry,
+            suggested_object_id=f"{device_name.lower()}_timer_101",
+        )
+        kept_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}102",
+            config_entry=synced_entry,
+            suggested_object_id=f"{device_name.lower()}_timer_102",
+        )
+        kept_shabbat = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}_sabbath_mode",
+            config_entry=synced_entry,
+            suggested_object_id=f"{device_name.lower()}_sabbath_mode",
+        )
+        kept_drop = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}_drop1",
+            config_entry=synced_entry,
+            suggested_object_id=f"{device_name.lower()}_drop1",
+        )
+
+        cloud.set_error(
+            ENDPOINT_LOGIN, (200, json.dumps({"sessionToken": "native-token"}))
+        )
+        cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (200, json.dumps([_timer_payload("102", label="Evening")])),
+        )
+
+        assert await hass.config_entries.async_setup(synced_entry.entry_id)
+        await hass.async_block_till_done()
+        try:
+            coordinator: UpdateCoordinator = hass.data[DOMAIN][synced_entry.entry_id]
+            assert device_name in coordinator.timers_synced
+            assert ent_reg.async_get(orphan_timer.entity_id) is None
+            assert ent_reg.async_get(kept_timer.entity_id) is not None
+            assert ent_reg.async_get(kept_shabbat.entity_id) is not None
+            assert ent_reg.async_get(kept_drop.entity_id) is not None
+        finally:
+            await hass.config_entries.async_unload(synced_entry.entry_id)
+            await hass.async_block_till_done()
+
+        # Case 2: Unsynced device (get_timers failed on startup) preserves entries.
+        unsynced_entry = MockConfigEntry(
+            domain=DOMAIN,
+            title="unsynced@example.com",
+            unique_id="unsynced@example.com",
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_startup_orphan_unsynced",
+        )
+        unsynced_entry.add_to_hass(hass)
+        preserved_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}201",
+            config_entry=unsynced_entry,
+            suggested_object_id=f"{device_name.lower()}_timer_201",
+        )
+        cloud.set_error(ENDPOINT_GET_TIMERS, (500, HTML_ERROR_BODY))
+
+        assert await hass.config_entries.async_setup(unsynced_entry.entry_id)
+        await hass.async_block_till_done()
+        try:
+            unsynced_coord: UpdateCoordinator = hass.data[DOMAIN][
+                unsynced_entry.entry_id
+            ]
+            assert device_name not in unsynced_coord.timers_synced
+            assert ent_reg.async_get(preserved_timer.entity_id) is not None
+        finally:
+            await hass.config_entries.async_unload(unsynced_entry.entry_id)
+            await hass.async_block_till_done()
+
+
+async def test_sync_timer_entities_skips_async_remove_when_hass_is_none(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_sync_timer_entities guards fallback removal when entity.hass is None."""
+    entry = await _setup_native_entry(hass, fake_dolphin_cloud, [_timer_payload("101")])
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        ent_reg = er.async_get(hass)
+        timer_102 = Timer(
+            id="102",
+            is_active=True,
+            time="10:00:00",
+            days=["Sun"],
+            quantity=40,
+            label="Detached",
+        )
+        detached_entity: TimerSwitch | None = None
+
+        async def _capture_remove(
+            self: TimerSwitch, *, force_remove: bool = False
+        ) -> None:
+            raise AssertionError("async_remove must not be called when hass is None")
+
+        monkeypatch.setattr(TimerSwitch, "async_remove", _capture_remove)
+
+        # Add timer 102, then simulate entity.hass = None before removing it.
+        orig_async_get_entity_id = ent_reg.async_get_entity_id
+
+        def _fake_get_entity_id(
+            domain: str, platform: str, unique_id: str
+        ) -> str | None:
+            if unique_id.endswith(f"{TIMER_UNIQUE_ID_MARKER}102"):
+                return None
+            return orig_async_get_entity_id(domain, platform, unique_id)
+
+        monkeypatch.setattr(ent_reg, "async_get_entity_id", _fake_get_entity_id)
+
+        with patch.object(
+            hass, "async_create_task", wraps=hass.async_create_task
+        ) as spy_task:
+            # First add 102 via coordinator update, then detach entity.hass
+            # before removing 102 on the next update.
+            coordinator.data[DEVICE_ID_PRIMARY].timers["102"] = timer_102
+            coordinator.async_set_updated_data(coordinator.data)
+            await hass.async_block_till_done()
+
+            # Locate the TimerSwitch entity component instance and detach its hass.
+            switch_component = hass.data["entity_components"][SWITCH_DOMAIN]
+            for entity in switch_component.entities:
+                if isinstance(entity, TimerSwitch) and entity._timer_id == "102":
+                    detached_entity = entity
+                    break
+            assert detached_entity is not None
+            detached_entity.hass = None  # type: ignore[assignment]
+
+            spy_task.reset_mock()
+            coordinator.data[DEVICE_ID_PRIMARY].timers.pop("102")
+            coordinator.async_set_updated_data(coordinator.data)
+            await hass.async_block_till_done()
+
+            spy_task.assert_not_called()
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
