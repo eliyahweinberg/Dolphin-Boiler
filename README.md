@@ -8,6 +8,10 @@
 
 Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplitsky/) ([`0xAlon/dolphin`](https://github.com/0xAlon/dolphin)). Maintained and modernized for Home Assistant 2026+ by [@eliyahweinberg](https://github.com/eliyahweinberg) with thanks to the original developer.
 
+## Requirements
+
+- **Home Assistant `2026.10.0`** or newer
+
 ## Installation
 
 ### HACS
