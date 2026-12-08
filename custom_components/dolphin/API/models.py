@@ -15,6 +15,7 @@ API_KEY_TARGET_TEMPERATURE = "targetTemperature"
 API_KEY_SHOWER_TEMPERATURE = "showerTemperature"
 API_KEY_SHABBAT = "Shabbat"
 API_KEY_FIXED_TEMPERATURE = "fixedTemperature"
+API_KEY_ESTIMATED_TARGET_TIME = "estimatedTargetTime"
 
 
 def _to_float(value: Any) -> float | None:
@@ -70,6 +71,7 @@ class Device:
         self.showerTemperature: list[dict[str, Any]] | None = None
         self.shabbat: bool = False
         self.fixedTemperature: bool = False
+        self.estimatedTargetTime: str | None = None
         if data is not None:
             self.update_from_dict(data)
 
@@ -129,5 +131,15 @@ class Device:
 
         if _fixed_temperature := data.get(API_KEY_FIXED_TEMPERATURE):
             self.fixedTemperature = _fixed_temperature == API_STATE_ON
+
+        if API_KEY_ESTIMATED_TARGET_TIME in data:
+            raw_est = data[API_KEY_ESTIMATED_TARGET_TIME]
+            if isinstance(raw_est, str):
+                stripped = raw_est.strip()
+                self.estimatedTargetTime = stripped if stripped else None
+            else:
+                self.estimatedTargetTime = None
+        elif not self.power:
+            self.estimatedTargetTime = None
 
         return self

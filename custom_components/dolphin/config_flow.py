@@ -8,6 +8,7 @@ from typing import Any, cast
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .API.dolphin import Dolphin, User
 from .const import API_AUTH_FAILED, CONF_PASSWORD, CONF_USERNAME, DOMAIN
@@ -45,13 +46,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             return await self._show_config_form(user_input)
 
-        user_input = {CONF_USERNAME: "", CONF_PASSWORD: ""}
-
-        return await self._show_config_form(user_input)
+        return await self._show_config_form()
 
     async def _show_config_form(
-        self, user_input: dict[str, Any]
+        self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        defaults = user_input or {}
         return self.async_show_form(
             step_id="user",
             data_schema=cast(
@@ -59,10 +59,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Schema(
                     {
                         vol.Required(
-                            CONF_USERNAME, default=user_input.get(CONF_USERNAME, "")
+                            CONF_USERNAME,
+                            default=defaults.get(CONF_USERNAME, vol.UNDEFINED),
                         ): str,
                         vol.Required(
-                            CONF_PASSWORD, default=user_input.get(CONF_PASSWORD, "")
+                            CONF_PASSWORD,
+                            default=defaults.get(CONF_PASSWORD, vol.UNDEFINED),
                         ): str,
                     }
                 ),
@@ -71,11 +73,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     async def _test_credentials(self, username: str, password: str) -> bool:
-        async with Dolphin() as dolphin:
-            await dolphin.async_setup()
-            user = User()
-            user.email = username
-            user = await dolphin.getAPIKey(user, password)
-            if user.api and user.api != API_AUTH_FAILED:
-                return True
-        return False
+        dolphin = Dolphin(async_get_clientsession(self.hass))
+        user = User()
+        user.email = username
+        user = await dolphin.getAPIKey(user, password)
+        return bool(user.api and user.api != API_AUTH_FAILED)

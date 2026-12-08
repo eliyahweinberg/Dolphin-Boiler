@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.dolphin.API.models import Device, User, _to_float
 from tests.fixtures.api_responses import (
+    DEFAULT_ESTIMATED_TARGET_TIME,
     DEVICE_ID_PRIMARY,
     DEVICE_NICKNAME_PRIMARY,
     HTML_ERROR_BODY,
@@ -137,6 +138,7 @@ class TestDevice:
         assert device.showerTemperature is None
         assert device.shabbat is False
         assert device.fixedTemperature is False
+        assert device.estimatedTargetTime is None
 
     def test_canonical_payload_parsing(self) -> None:
         payload = make_main_screen_data()
@@ -149,6 +151,7 @@ class TestDevice:
         assert device.showerTemperature == make_shower_temperatures()
         assert device.shabbat is False
         assert device.fixedTemperature is False
+        assert device.estimatedTargetTime is None
 
     def test_heating_shabbat_and_fixed_temperature_flags(self) -> None:
         heating = Device(MAIN_SCREEN_HEATING)
@@ -156,6 +159,7 @@ class TestDevice:
         assert heating.energy == 11.4
         assert heating.temperature == 48.0
         assert heating.targetTemperature == 60.0
+        assert heating.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
 
         shabbat = Device(MAIN_SCREEN_SHABBAT)
         assert shabbat.shabbat is True
@@ -278,3 +282,41 @@ class TestDevice:
         assert device.shabbat is True
         assert device.fixedTemperature is True
         assert device.energy == 0
+
+    def test_estimated_target_time_valid_and_whitespace_stripped(self) -> None:
+        device = Device({"Power": "ON", "estimatedTargetTime": "  15:45 \n"})
+        assert device.estimatedTargetTime == "15:45"
+
+    @pytest.mark.parametrize("raw_value", ["", "   ", "\t\n", None, 123, True, []])
+    def test_estimated_target_time_invalid_or_empty_normalizes_to_none(
+        self, raw_value: Any
+    ) -> None:
+        device = Device(
+            {"Power": "ON", "estimatedTargetTime": DEFAULT_ESTIMATED_TARGET_TIME}
+        )
+        assert device.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
+
+        device.update_from_dict({"estimatedTargetTime": raw_value})
+        assert device.estimatedTargetTime is None
+
+    def test_estimated_target_time_preserved_on_partial_update_while_power_on(
+        self,
+    ) -> None:
+        device = Device(
+            {"Power": "ON", "estimatedTargetTime": DEFAULT_ESTIMATED_TARGET_TIME}
+        )
+        device.update_from_dict({"Temperature": 50})
+        assert device.power is True
+        assert device.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
+
+    def test_estimated_target_time_cleared_when_power_off_and_key_absent(
+        self,
+    ) -> None:
+        device = Device(
+            {"Power": "ON", "estimatedTargetTime": DEFAULT_ESTIMATED_TARGET_TIME}
+        )
+        assert device.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
+
+        device.update_from_dict({"Power": "OFF"})
+        assert device.power is False
+        assert device.estimatedTargetTime is None

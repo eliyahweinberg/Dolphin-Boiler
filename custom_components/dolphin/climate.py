@@ -4,13 +4,20 @@ from typing import Any
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import ClimateEntityFeature, HVACMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
+from homeassistant.const import ATTR_TEMPERATURE, Platform, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, MAX_TEMP, MIN_TEMP, TARGET_TEMP_STEP
+from .const import (
+    ATTR_ESTIMATED_TARGET_TIME,
+    DOMAIN,
+    MANUFACTURER,
+    MAX_TEMP,
+    MIN_TEMP,
+    TARGET_TEMP_STEP,
+)
 from .coordinator import UpdateCoordinator
 
 OPERATION_LIST = [HVACMode.HEAT, HVACMode.OFF]
@@ -53,7 +60,7 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
         super().__init__(coordinator)
         self._device = device
         self._hass = hass
-        self._attr_unique_id = f"climate.{device.lower()}"
+        self._attr_unique_id = f"{Platform.CLIMATE}.{device.lower()}"
         self._attr_name = coordinator.get_device_name(device)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
@@ -85,6 +92,16 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], ClimateEntity):
             if self.coordinator.data[self._device].power
             else HVACMode.OFF
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return extra state attributes for the water heater."""
+        estimated_target_time = (
+            self.coordinator.data[self._device].estimatedTargetTime
+            if self.coordinator.data and self._device in self.coordinator.data
+            else None
+        )
+        return {ATTR_ESTIMATED_TARGET_TIME: estimated_target_time}
 
     @property
     def available(self) -> bool:

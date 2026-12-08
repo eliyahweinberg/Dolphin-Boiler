@@ -1,8 +1,9 @@
 import logging
 from typing import Any
 
-from homeassistant.components.switch import SwitchEntity
+from homeassistant.components.switch import ENTITY_ID_FORMAT, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import async_generate_entity_id
@@ -59,9 +60,9 @@ class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         self._id = index
         self._device = device
         self._is_on = False
-        self._attr_unique_id = f"switch.{device.lower()}_drop{index}"
+        self._attr_unique_id = f"{Platform.SWITCH}.{device.lower()}_drop{index}"
         self.entity_id = async_generate_entity_id(
-            "switch.{}", f"{device}_drop{index}", hass=hass
+            ENTITY_ID_FORMAT, f"{device}_drop{index}", hass=hass
         )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
@@ -162,9 +163,9 @@ class ShabbatSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         super().__init__(coordinator)
         self._hass = hass
         self._device = device
-        self._attr_unique_id = f"switch.{device.lower()}_sabbath_mode"
+        self._attr_unique_id = f"{Platform.SWITCH}.{device.lower()}_sabbath_mode"
         self.entity_id = async_generate_entity_id(
-            "switch.{}", f"{device}_sabbath_mode", hass=hass
+            ENTITY_ID_FORMAT, f"{device}_sabbath_mode", hass=hass
         )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
@@ -224,7 +225,7 @@ class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         super().__init__(coordinator)
         self._hass = hass
         self._device = device
-        self._attr_unique_id = f"switch.{device.lower()}_fixed_temperature"
+        self._attr_unique_id = f"{Platform.SWITCH}.{device.lower()}_fixed_temperature"
         self.entity_id = async_generate_entity_id(
             "switch.{}", f"{device}_fixed_temperature", hass=hass
         )

@@ -29,11 +29,18 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin.climate import DolphinWaterHeater
-from custom_components.dolphin.const import DOMAIN
+from custom_components.dolphin.const import (
+    ATTR_ESTIMATED_TARGET_TIME,
+    DOMAIN,
+    MAX_TEMP,
+    MIN_TEMP,
+    TARGET_TEMP_STEP,
+)
 from custom_components.dolphin.coordinator import UpdateCoordinator
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
+    DEFAULT_ESTIMATED_TARGET_TIME,
     DEVICE_ID_PRIMARY,
     DEVICE_NICKNAME_PRIMARY,
 )
@@ -67,9 +74,10 @@ async def test_climate_entity_registration_and_attributes(
     assert state.attributes["current_temperature"] == 42
     # Regression check (1.7): target_temperature stays valid even when off.
     assert state.attributes["temperature"] == 55
-    assert state.attributes["min_temp"] == 20
-    assert state.attributes["max_temp"] == 71
-    assert state.attributes["target_temp_step"] == 1
+    assert state.attributes["min_temp"] == MIN_TEMP
+    assert state.attributes["max_temp"] == MAX_TEMP
+    assert state.attributes["target_temp_step"] == TARGET_TEMP_STEP
+    assert state.attributes[ATTR_ESTIMATED_TARGET_TIME] is None
     assert state.attributes["hvac_modes"] == [HVACMode.HEAT, HVACMode.OFF]
     expected_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -98,6 +106,7 @@ async def test_climate_heating_state_and_shabbat_unavailability(
         Power="ON",
         Temperature=48,
         targetTemperature=60,
+        estimatedTargetTime=DEFAULT_ESTIMATED_TARGET_TIME,
     )
     await coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -107,6 +116,19 @@ async def test_climate_heating_state_and_shabbat_unavailability(
     assert state.state == HVACMode.HEAT
     assert state.attributes["current_temperature"] == 48
     assert state.attributes["temperature"] == 60
+    assert state.attributes[ATTR_ESTIMATED_TARGET_TIME] == DEFAULT_ESTIMATED_TARGET_TIME
+
+    # Turning off clears estimated_target_time.
+    fake_dolphin_cloud.set_device_state(
+        DEVICE_ID_PRIMARY, Power="OFF", estimatedTargetTime=None
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.state == HVACMode.OFF
+    assert state.attributes[ATTR_ESTIMATED_TARGET_TIME] is None
 
     fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Shabbat="ON")
     await coordinator.async_refresh()
@@ -145,7 +167,7 @@ async def test_climate_turn_on_off_and_hvac_mode(
     on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
     assert len(on_calls) == 1
     assert on_calls[0].data is not None
-    assert on_calls[0].data["temperature"] == 71
+    assert on_calls[0].data["temperature"] == MAX_TEMP
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
@@ -420,6 +442,7 @@ async def test_climate_missing_data_and_noop_guards(
     assert entity.native_current_temperature is None
     assert entity.native_target_temperature is None
     assert entity.hvac_mode is None
+    assert entity.extra_state_attributes == {ATTR_ESTIMATED_TARGET_TIME: None}
     assert entity.available is False
     await entity.async_set_temperature(**{ATTR_TEMPERATURE: 55})
     await entity.async_set_hvac_mode(HVACMode.HEAT)

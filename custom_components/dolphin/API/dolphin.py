@@ -1,13 +1,11 @@
-import asyncio
 import json
 import logging
 import socket
-import ssl
-from functools import partial
+from http import HTTPStatus
 from typing import Any
 
 import aiohttp
-import certifi
+from aiohttp.hdrs import METH_POST
 from yarl import URL
 
 from ..const import ENERGY_METER_DISABLED
@@ -15,9 +13,18 @@ from .models import Device, User
 
 _LOGGER = logging.getLogger(__name__)
 
+API_SCHEME = "https"
 API_HOST = "api.dolphinboiler.com"
+API_ENCODING = "UTF-8"
 DEFAULT_REQUEST_TIMEOUT = 10.0
 API_BASE_PATH = "/HA/V1"
+
+PARAM_DEVICE_NAME = "deviceName"
+PARAM_EMAIL = "email"
+PARAM_API_KEY = "API_Key"
+PARAM_PASSWORD = "password"
+PARAM_TEMPERATURE = "temperature"
+RESPONSE_KEY_IS_ENERGY_METER = "isEnergyMeter"
 
 ENDPOINT_GET_API_KEY = f"{API_BASE_PATH}/getAPIkey.php"
 ENDPOINT_GET_DEVICES = f"{API_BASE_PATH}/getDevices.php"
@@ -36,39 +43,19 @@ class Dolphin:
 
     host: str = API_HOST
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT
-    session: aiohttp.client.ClientSession | None = None
-    _client: aiohttp.ClientWebSocketResponse | None = None
-    _close_session: bool = False
-    _device: dict[str, Device] | None = None
-    _user: User | None = None
 
-    def __init__(self) -> None:
-        self.ssl_context: ssl.SSLContext | None = None
-        self._close_session = True
-
-    async def create_ssl_context(self) -> None:
-        """Create the SSL context asynchronously."""
-        loop = asyncio.get_running_loop()
-        self.ssl_context = await loop.run_in_executor(
-            None, partial(ssl.create_default_context, cafile=certifi.where())
-        )
+    def __init__(self, session: aiohttp.ClientSession) -> None:
+        self.session: aiohttp.ClientSession = session
+        self._device: dict[str, Device] | None = None
+        self._user: User | None = None
 
     async def request(
         self,
         uri: str = "",
-        method: str = "POST",
+        method: str = METH_POST,
         data: dict[str, Any] | None = None,
     ) -> Any:
-        url = URL.build(scheme="https", host=self.host, path=uri)
-
-        if self.session is None:
-            if self.ssl_context is None:
-                await self.create_ssl_context()
-            ssl_param: bool | ssl.SSLContext = (
-                self.ssl_context if self.ssl_context is not None else True
-            )
-            conn = aiohttp.TCPConnector(ssl=ssl_param)
-            self.session = aiohttp.ClientSession(connector=conn)
+        url = URL.build(scheme=API_SCHEME, host=self.host, path=uri)
 
         try:
             async with self.session.request(
@@ -77,18 +64,17 @@ class Dolphin:
                 data=data,
                 timeout=aiohttp.ClientTimeout(total=self.request_timeout),
             ) as response:
-                if response.status != 200:
+                if response.status != HTTPStatus.OK:
                     _LOGGER.error(
                         "HTTP %s error while requesting %s", response.status, uri
                     )
                     return None
 
-                response_text = await response.text("UTF-8")
+                response_text = await response.text(API_ENCODING)
 
                 if url.path == ENDPOINT_GET_API_KEY:
                     return response_text
                 return json.loads(response_text)
-
 
         except TimeoutError as exception:
             _LOGGER.error("Timeout error while requesting %s: %s", uri, exception)
@@ -100,23 +86,19 @@ class Dolphin:
             _LOGGER.error("Client error while requesting %s: %s", uri, exception)
         return None
 
-    async def async_setup(self) -> None:
-        """Set up the Dolphin integration."""
-        await self.create_ssl_context()
-
     async def update(self, user: User) -> dict[str, Device]:
         if self._device is None:
             self._device = {}
 
         for device in user.device:
-            device_name = device["deviceName"]
+            device_name = device[PARAM_DEVICE_NAME]
             payload = {
-                "deviceName": device_name,
-                "email": user.email,
-                "API_Key": user.api,
+                PARAM_DEVICE_NAME: device_name,
+                PARAM_EMAIL: user.email,
+                PARAM_API_KEY: user.api,
             }
             response_data = await self.request(
-                ENDPOINT_GET_MAIN_SCREEN_DATA, "POST", payload
+                ENDPOINT_GET_MAIN_SCREEN_DATA, METH_POST, payload
             )
             if not isinstance(response_data, dict):
                 raise aiohttp.ClientError(
@@ -134,10 +116,10 @@ class Dolphin:
 
     async def getAPIKey(self, user: User, password: str) -> User:
         data = {
-            "email": user.email,
-            "password": password,
+            PARAM_EMAIL: user.email,
+            PARAM_PASSWORD: password,
         }
-        response_data = await self.request(ENDPOINT_GET_API_KEY, "POST", data)
+        response_data = await self.request(ENDPOINT_GET_API_KEY, METH_POST, data)
 
         if self._user is None:
             self._user = user
@@ -148,10 +130,10 @@ class Dolphin:
 
     async def getDevices(self, user: User) -> User:
         data = {
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
-        response_data = await self.request(ENDPOINT_GET_DEVICES, "POST", data)
+        response_data = await self.request(ENDPOINT_GET_DEVICES, METH_POST, data)
         if not isinstance(response_data, list):
             raise aiohttp.ClientError("Failed to fetch devices from Dolphin API")
 
@@ -165,100 +147,83 @@ class Dolphin:
         self, user: User, temperature: float | str, deviceName: str
     ) -> bool:
         data = {
-            "deviceName": deviceName,
-            "temperature": temperature,
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_DEVICE_NAME: deviceName,
+            PARAM_TEMPERATURE: temperature,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
 
-        response = await self.request(ENDPOINT_TURN_ON_MANUALLY, "POST", data)
+        response = await self.request(ENDPOINT_TURN_ON_MANUALLY, METH_POST, data)
         return response is not None
 
     async def turnOffManually(self, user: User, deviceName: str) -> bool:
         data = {
-            "deviceName": deviceName,
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_DEVICE_NAME: deviceName,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
 
-        response = await self.request(ENDPOINT_TURN_OFF_MANUALLY, "POST", data)
+        response = await self.request(ENDPOINT_TURN_OFF_MANUALLY, METH_POST, data)
         return response is not None
 
     async def enableShabbat(self, user: User, deviceName: str) -> bool:
         data = {
-            "deviceName": deviceName,
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_DEVICE_NAME: deviceName,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
 
-        response = await self.request(ENDPOINT_ENABLE_SHABBAT, "POST", data)
+        response = await self.request(ENDPOINT_ENABLE_SHABBAT, METH_POST, data)
         return response is not None
 
     async def disableShabbat(self, user: User, deviceName: str) -> bool:
         data = {
-            "deviceName": deviceName,
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_DEVICE_NAME: deviceName,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
 
-        response = await self.request(ENDPOINT_DISABLE_SHABBAT, "POST", data)
+        response = await self.request(ENDPOINT_DISABLE_SHABBAT, METH_POST, data)
         return response is not None
 
     async def isEnergyMeter(self, user: User, deviceName: str) -> str:
         data = {
-            "deviceName": deviceName,
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_DEVICE_NAME: deviceName,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
 
-        response = await self.request(ENDPOINT_IS_ENERGY_METER, "POST", data)
-        if not isinstance(response, dict) or "isEnergyMeter" not in response:
+        response = await self.request(ENDPOINT_IS_ENERGY_METER, METH_POST, data)
+        if (
+            not isinstance(response, dict)
+            or RESPONSE_KEY_IS_ENERGY_METER not in response
+        ):
             return ENERGY_METER_DISABLED
-        return str(response["isEnergyMeter"])
+        return str(response[RESPONSE_KEY_IS_ENERGY_METER])
 
     async def turnOnFixedTemperature(
         self, user: User, deviceName: str, temperature: float | str
     ) -> bool:
         data = {
-            "deviceName": deviceName,
-            "temperature": temperature,
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_DEVICE_NAME: deviceName,
+            PARAM_TEMPERATURE: temperature,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
 
-        response = await self.request(ENDPOINT_SET_FIXED_TEMPERATURE, "POST", data)
+        response = await self.request(
+            ENDPOINT_SET_FIXED_TEMPERATURE, METH_POST, data
+        )
         return response is not None
 
     async def turnOffFixedTemperature(self, user: User, deviceName: str) -> bool:
         data = {
-            "deviceName": deviceName,
-            "email": user.email,
-            "API_Key": user.api,
+            PARAM_DEVICE_NAME: deviceName,
+            PARAM_EMAIL: user.email,
+            PARAM_API_KEY: user.api,
         }
 
         response = await self.request(
-            ENDPOINT_TURN_OFF_FIXED_TEMPERATURE, "POST", data
+            ENDPOINT_TURN_OFF_FIXED_TEMPERATURE, METH_POST, data
         )
         return response is not None
-
-    async def disconnect(self) -> None:
-        """Disconnect from the WebSocket of a Dolphin device."""
-        if not self._client or self._client.closed:
-            return
-
-        await self._client.close()
-
-    async def close(self) -> None:
-        """Close open client session and resources."""
-        if self.session:
-            await self.session.close()
-        self.session = None
-        _LOGGER.info("Session closed successfully")
-
-    async def __aenter__(self):
-        """Async enter."""
-        return self
-
-    async def __aexit__(self, *_exc_info: object) -> None:
-        """Async exit."""
-        await self.close()

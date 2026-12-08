@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import ssl
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,6 +11,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -90,8 +90,9 @@ class TestSetupAndUnloadLifecycle:
         assert DOMAIN in hass.data
         coordinator: UpdateCoordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
         assert isinstance(coordinator, UpdateCoordinator)
-        assert isinstance(coordinator.dolphin.ssl_context, ssl.SSLContext)
-        assert coordinator.dolphin.session is not None
+        shared_session = async_get_clientsession(hass)
+        assert coordinator.dolphin.session is shared_session
+        assert not shared_session.closed
         assert DEVICE_ID_PRIMARY in coordinator.data
         assert isinstance(coordinator.data[DEVICE_ID_PRIMARY], Device)
         assert coordinator.update_interval == UPDATE_INTERVAL
@@ -103,12 +104,12 @@ class TestSetupAndUnloadLifecycle:
         assert API_ENDPOINTS["get_main_screen_data"] in paths
         assert API_ENDPOINTS["is_energy_meter"] in paths
 
-        # Unload cleans up hass.data and closes the aiohttp ClientSession
+        # Unload cleans up hass.data without closing HA's shared ClientSession
         assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
 
         assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
-        assert coordinator.dolphin.session is None
+        assert not shared_session.closed
         assert DOMAIN not in hass.data
 
     @pytest.mark.parametrize(
@@ -120,7 +121,7 @@ class TestSetupAndUnloadLifecycle:
             TimeoutError("timeout"),
         ],
     )
-    async def test_setup_entry_auth_failure_retries_and_closes_session(
+    async def test_setup_entry_auth_failure_retries_and_keeps_session_open(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
@@ -132,17 +133,13 @@ class TestSetupAndUnloadLifecycle:
             override,  # type: ignore[arg-type]
         )
         mock_config_entry.add_to_hass(hass)
+        shared_session = async_get_clientsession(hass)
 
-        with patch.object(
-            Dolphin, "close", autospec=True, side_effect=Dolphin.close
-        ) as spy_close:
-            assert not await hass.config_entries.async_setup(
-                mock_config_entry.entry_id
-            )
-            await hass.async_block_till_done()
+        assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
 
         assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-        assert spy_close.await_count == 1
+        assert not shared_session.closed
         assert DOMAIN not in hass.data
 
     @pytest.mark.parametrize(
@@ -153,7 +150,7 @@ class TestSetupAndUnloadLifecycle:
             aiohttp.ClientConnectionError("connection dropped"),
         ],
     )
-    async def test_setup_entry_get_devices_failure_retries_and_closes_session(
+    async def test_setup_entry_get_devices_failure_retries_and_keeps_session_open(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
@@ -165,20 +162,16 @@ class TestSetupAndUnloadLifecycle:
             override,  # type: ignore[arg-type]
         )
         mock_config_entry.add_to_hass(hass)
+        shared_session = async_get_clientsession(hass)
 
-        with patch.object(
-            Dolphin, "close", autospec=True, side_effect=Dolphin.close
-        ) as spy_close:
-            assert not await hass.config_entries.async_setup(
-                mock_config_entry.entry_id
-            )
-            await hass.async_block_till_done()
+        assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
 
         assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-        assert spy_close.await_count == 1
+        assert not shared_session.closed
         assert DOMAIN not in hass.data
 
-    async def test_setup_entry_first_refresh_failure_retries_and_closes_session(
+    async def test_setup_entry_first_refresh_failure_retries_and_keeps_session_open(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
@@ -189,20 +182,16 @@ class TestSetupAndUnloadLifecycle:
             (502, HTML_ERROR_BODY),
         )
         mock_config_entry.add_to_hass(hass)
+        shared_session = async_get_clientsession(hass)
 
-        with patch.object(
-            Dolphin, "close", autospec=True, side_effect=Dolphin.close
-        ) as spy_close:
-            assert not await hass.config_entries.async_setup(
-                mock_config_entry.entry_id
-            )
-            await hass.async_block_till_done()
+        assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
 
         assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-        assert spy_close.await_count == 1
+        assert not shared_session.closed
         assert DOMAIN not in hass.data
 
-    async def test_setup_entry_forward_setups_failure_cleans_up_session_and_data(
+    async def test_setup_entry_forward_failure_cleans_data_keeps_session_open(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
@@ -210,6 +199,7 @@ class TestSetupAndUnloadLifecycle:
     ) -> None:
         mock_config_entry.add_to_hass(hass)
         mock_config_entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+        shared_session = async_get_clientsession(hass)
 
         with (
             patch.object(
@@ -217,14 +207,11 @@ class TestSetupAndUnloadLifecycle:
                 "async_forward_entry_setups",
                 new=AsyncMock(side_effect=RuntimeError("platform setup failed")),
             ),
-            patch.object(
-                Dolphin, "close", autospec=True, side_effect=Dolphin.close
-            ) as spy_close,
             pytest.raises(RuntimeError, match="platform setup failed"),
         ):
             await async_setup_entry(hass, mock_config_entry)
 
-        assert spy_close.await_count == 1
+        assert not shared_session.closed
         assert DOMAIN not in hass.data
 
     async def test_setup_entry_forward_setups_failure_preserves_other_entries(
@@ -236,6 +223,7 @@ class TestSetupAndUnloadLifecycle:
         hass.data[DOMAIN] = {"other_entry": MagicMock()}
         mock_config_entry.add_to_hass(hass)
         mock_config_entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+        shared_session = async_get_clientsession(hass)
 
         with (
             patch.object(
@@ -243,14 +231,11 @@ class TestSetupAndUnloadLifecycle:
                 "async_forward_entry_setups",
                 new=AsyncMock(side_effect=RuntimeError("platform setup failed")),
             ),
-            patch.object(
-                Dolphin, "close", autospec=True, side_effect=Dolphin.close
-            ) as spy_close,
             pytest.raises(RuntimeError, match="platform setup failed"),
         ):
             await async_setup_entry(hass, mock_config_entry)
 
-        assert spy_close.await_count == 1
+        assert not shared_session.closed
         assert DOMAIN in hass.data
         assert mock_config_entry.entry_id not in hass.data[DOMAIN]
         assert "other_entry" in hass.data[DOMAIN]
@@ -324,7 +309,8 @@ class TestSetupAndUnloadLifecycle:
 
         assert result is False
         assert init_integration.entry_id in hass.data[DOMAIN]
-        assert coordinator.dolphin.session is not None
+        assert coordinator.dolphin.session is async_get_clientsession(hass)
+        assert not coordinator.dolphin.session.closed
 
 
 class TestUpdateCoordinator:

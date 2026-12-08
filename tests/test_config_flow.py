@@ -6,9 +6,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
+import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
@@ -37,8 +39,11 @@ class TestConfigFlow:
 
         schema = result["data_schema"]
         assert schema is not None
-        defaults = {key.schema: key.default() for key in schema.schema}
-        assert defaults == {CONF_USERNAME: "", CONF_PASSWORD: ""}
+        defaults = {key.schema: key.default for key in schema.schema}
+        assert defaults == {
+            CONF_USERNAME: vol.UNDEFINED,
+            CONF_PASSWORD: vol.UNDEFINED,
+        }
 
     async def test_user_flow_success_creates_entry_with_trimmed_username(
         self,
@@ -105,6 +110,13 @@ class TestConfigFlow:
             assert failed_result["type"] is FlowResultType.FORM
             assert failed_result["step_id"] == "user"
             assert failed_result["errors"] == {"base": "auth"}
+            failed_schema = failed_result["data_schema"]
+            assert failed_schema is not None
+            preserved = {key.schema: key.default() for key in failed_schema.schema}
+            assert preserved == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: "wrong-password",
+            }
 
             # Retry with valid password on the same flow
             recovered_result = await hass.config_entries.flow.async_configure(
@@ -186,14 +198,21 @@ class TestConfigFlow:
         assert result["reason"] == "already_configured"
         assert fake_dolphin_cloud.calls == []
 
-    async def test_test_credentials_runs_async_setup_and_closes_client(
+    async def test_test_credentials_uses_ha_shared_session(
         self,
         hass: HomeAssistant,
         mock_dolphin: MagicMock,
     ) -> None:
-        with patch(
-            "custom_components.dolphin.async_setup_entry",
-            new=AsyncMock(return_value=True),
+        shared_session = async_get_clientsession(hass)
+        with (
+            patch(
+                "custom_components.dolphin.config_flow.Dolphin",
+                return_value=mock_dolphin,
+            ) as mock_dolphin_cls,
+            patch(
+                "custom_components.dolphin.async_setup_entry",
+                new=AsyncMock(return_value=True),
+            ),
         ):
             init_result = await hass.config_entries.flow.async_init(
                 DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -208,6 +227,5 @@ class TestConfigFlow:
             await hass.async_block_till_done()
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        mock_dolphin.async_setup.assert_awaited_once()
-        mock_dolphin.__aenter__.assert_awaited_once()
-        mock_dolphin.__aexit__.assert_awaited_once()
+        mock_dolphin_cls.assert_called_once_with(shared_session)
+        assert not shared_session.closed

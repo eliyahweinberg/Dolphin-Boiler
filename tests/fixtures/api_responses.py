@@ -29,6 +29,7 @@ API_ENDPOINTS: dict[str, str] = {
 }
 
 DEFAULT_SHOWER_TEMPERATURES: tuple[int, ...] = (38, 44, 50, 56, 62, 68)
+DEFAULT_ESTIMATED_TARGET_TIME = "14:30"
 
 HTML_ERROR_BODY = "<html><body><h1>502 Bad Gateway</h1></body></html>"
 MALFORMED_JSON_BODY = "{not valid json"
@@ -105,6 +106,7 @@ MAIN_SCREEN_HEATING: dict[str, Any] = make_main_screen_data(
     Energy=11.4,
     Temperature=48,
     targetTemperature=60,
+    estimatedTargetTime=DEFAULT_ESTIMATED_TARGET_TIME,
 )
 
 MAIN_SCREEN_SHABBAT: dict[str, Any] = make_main_screen_data(

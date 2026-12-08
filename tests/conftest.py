@@ -22,6 +22,7 @@ from custom_components.dolphin.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
     AUTH_FAILED_BODY,
+    DEFAULT_ESTIMATED_TARGET_TIME,
     DEVICE_ID_PRIMARY,
     TEST_API_KEY,
     TEST_PASSWORD,
@@ -298,6 +299,8 @@ class FakeDolphinCloud:
                         state["targetTemperature"] = float(payload["temperature"])
                 if not state.get("Energy"):
                     state["Energy"] = 10.5
+                if not state.get("estimatedTargetTime"):
+                    state["estimatedTargetTime"] = DEFAULT_ESTIMATED_TARGET_TIME
             return FakeClientResponse(200, json.dumps(make_command_ok_payload()))
 
         if path == API_ENDPOINTS["turn_off_manually"]:
@@ -305,6 +308,7 @@ class FakeDolphinCloud:
                 state = self.device_states[device_name]
                 state["Power"] = "OFF"
                 state["Energy"] = 0
+                state["estimatedTargetTime"] = None
             return FakeClientResponse(200, json.dumps(make_command_ok_payload()))
 
         if path == API_ENDPOINTS["enable_shabbat"]:
@@ -387,9 +391,6 @@ async def init_integration(
 def mock_dolphin() -> Iterator[MagicMock]:
     """Layer 2 mock patching Dolphin directly for isolated HA tests."""
     client = MagicMock()
-    client.async_setup = AsyncMock(return_value=None)
-    client.close = AsyncMock(return_value=None)
-    client.disconnect = AsyncMock(return_value=None)
 
     async def _get_api_key(user: User, _password: str) -> User:
         user.api = TEST_API_KEY
@@ -412,8 +413,6 @@ def mock_dolphin() -> Iterator[MagicMock]:
     client.disableShabbat = AsyncMock(return_value=True)
     client.turnOnFixedTemperature = AsyncMock(return_value=True)
     client.turnOffFixedTemperature = AsyncMock(return_value=True)
-    client.__aenter__ = AsyncMock(return_value=client)
-    client.__aexit__ = AsyncMock(return_value=None)
 
     with (
         patch("custom_components.dolphin.Dolphin", return_value=client),
