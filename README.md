@@ -6,7 +6,7 @@
 
 <p align="center"><img src="https://raw.githubusercontent.com/home-assistant/brands/43fe40e19cc76a6d9b18a38bb178f6dcc6ba05d5/custom_integrations/dolphin/logo.png" width="647" height="128" alt=""/></p>
 
-The component is developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplitsky/).
+Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplitsky/) ([`0xAlon/dolphin`](https://github.com/0xAlon/dolphin)). Maintained and modernized for Home Assistant 2026+ by [@eliyahweinberg](https://github.com/eliyahweinberg) with thanks to the original developer.
 
 ## Installation
 
@@ -14,7 +14,7 @@ The component is developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-
 
 1. Install [HACS](https://hacs.xyz/)
 
-<a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=0xAlon&repository=dolphin&category=integration" target="_blank"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open your Home Assistant instance and open a repository inside the Home Assistant Community Store." /></a>
+<a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=eliyahweinberg&repository=dolphin&category=integration" target="_blank"><img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open your Home Assistant instance and open a repository inside the Home Assistant Community Store." /></a>
 
 2. Go to HACS "Integrations >" section
 3. In the lower right click "+ Explore & Download repositories"
@@ -47,6 +47,25 @@ A device is created for each dolphin unit. Each device contains:
 
 - `Climate sensor`
 - `Electric current sensor (on supported devices)`
+- `Estimated target time sensor`
 - `Fixed temperature switch`
 - `Sabbath mode switch`
 - `Shower switches`
+
+## Breaking Changes & Upgrade Notes
+
+Upgrading to **v2.0.0** includes the following breaking changes and fixes:
+
+1. **Entity IDs & Unique IDs Changed (`dolphin.*` → `sensor.*` / `switch.*`)**:
+   - Previous versions registered `PowerSensor`, `DropSwitch`, `ShabbatSwitch`, and `FixedTemperature` with `dolphin.<device>_*` entity IDs and unique IDs.
+   - They now use standard platform-scoped IDs (`sensor.<device>_electric_current`, `switch.<device>_drop1..6`, `switch.<device>_sabbath_mode`, `switch.<device>_fixed_temperature`).
+   - **Action required**: After upgrading, remove any orphaned `dolphin.*` entities under **Settings → Devices & Services → Entities** and update automations, scripts, and dashboards to reference the new `sensor.*` and `switch.*` entity IDs.
+
+2. **Device Registry Name Fix**:
+   - Boiler devices now consistently use your configured Dolphin nickname (or `"Dolphin"` as fallback) instead of taking an individual entity's name such as `"Sabbath mode"` or `"Electric current"`.
+
+3. **Climate `target_temperature` When Off**:
+   - The climate entity now reports the configured target temperature even when powered off instead of reporting `0` (which was below `min_temp = 20`).
+
+4. **Home Assistant 2026+ Compatibility**:
+   - Modernized for Home Assistant `2026.x+` (including `2026.11+` `ClimateEntity` `native_*` temperature APIs with a compatibility shim for Home Assistant `< 2026.11`).
