@@ -131,6 +131,37 @@ class DolphinNative:
         """Return the active native API session token, if authenticated."""
         return self._session_token
 
+    async def _parse_response(
+        self,
+        uri: str,
+        response: aiohttp.ClientResponse,
+    ) -> Any:
+        """Validate HTTP status, decode JSON, and log any API-level error."""
+        if response.status in (
+            HTTPStatus.UNAUTHORIZED,
+            HTTPStatus.FORBIDDEN,
+        ):
+            _LOGGER.warning(
+                "HTTP %s auth error while requesting %s",
+                response.status,
+                uri,
+            )
+            return _HTTP_AUTH_ERROR
+
+        if response.status != HTTPStatus.OK:
+            _LOGGER.error(
+                "HTTP %s error while requesting %s", response.status, uri
+            )
+            return None
+
+        response_text = await response.text(API_ENCODING)
+        parsed = json.loads(response_text)
+        if isinstance(parsed, dict):
+            error = _get_ci(parsed, RESPONSE_KEY_ERROR)
+            if error and str(error).strip():
+                _LOGGER.warning("API error on %s: %s", uri, error)
+        return parsed
+
     async def _request(
         self,
         uri: str,
@@ -145,31 +176,7 @@ class DolphinNative:
                 data=data,
                 timeout=aiohttp.ClientTimeout(total=self.request_timeout),
             ) as response:
-                if response.status in (
-                    HTTPStatus.UNAUTHORIZED,
-                    HTTPStatus.FORBIDDEN,
-                ):
-                    _LOGGER.warning(
-                        "HTTP %s auth error while requesting %s",
-                        response.status,
-                        uri,
-                    )
-                    return _HTTP_AUTH_ERROR
-
-                if response.status != HTTPStatus.OK:
-                    _LOGGER.error(
-                        "HTTP %s error while requesting %s", response.status, uri
-                    )
-                    return None
-
-                response_text = await response.text(API_ENCODING)
-                parsed = json.loads(response_text)
-                if isinstance(parsed, dict):
-                    error = _get_ci(parsed, RESPONSE_KEY_ERROR)
-                    if error and str(error).strip():
-                        _LOGGER.warning("API error on %s: %s", uri, error)
-                return parsed
-
+                return await self._parse_response(uri, response)
         except TimeoutError as exception:
             _LOGGER.error("Timeout error while requesting %s: %s", uri, exception)
         except (
@@ -220,6 +227,12 @@ class DolphinNative:
                 return None
             return self._session_token
 
+    async def _clear_token_if_unchanged(self, failed_token: str) -> None:
+        """Clear the cached session token if no other task replaced it."""
+        async with self._auth_lock:
+            if self._session_token == failed_token:
+                self._session_token = None
+
     async def _authed_request(
         self,
         uri: str,
@@ -239,9 +252,7 @@ class DolphinNative:
                 uri, {**data, PARAM_ACCESS_TOKEN: new_token}
             )
             if _is_auth_error(response):
-                async with self._auth_lock:
-                    if self._session_token == new_token:
-                        self._session_token = None
+                await self._clear_token_if_unchanged(new_token)
 
         return None if response is _HTTP_AUTH_ERROR else response
 

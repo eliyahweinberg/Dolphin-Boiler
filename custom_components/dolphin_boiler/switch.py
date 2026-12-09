@@ -1,3 +1,7 @@
+"""Switch platform for the Dolphin Boiler integration."""
+
+from __future__ import annotations
+
 import logging
 from typing import Any
 
@@ -12,7 +16,7 @@ from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .API.models import Timer
+from .API.models import Device, Timer
 from .const import (
     ATTR_DAYS,
     ATTR_IS_ONCE,
@@ -32,6 +36,146 @@ _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 1
 
 
+def _build_device_switches(
+    hass: HomeAssistant,
+    coordinator: UpdateCoordinator,
+    device: str,
+    device_data: Device,
+) -> tuple[list[SwitchEntity], dict[tuple[str, str], TimerSwitch]]:
+    """Build standard and timer switch entities for a single device."""
+    switches: list[SwitchEntity] = [
+        ShabbatSwitch(hass=hass, coordinator=coordinator, device=device),
+        FixedTemperature(hass=hass, coordinator=coordinator, device=device),
+        *(
+            DropSwitch(hass=hass, coordinator=coordinator, index=index, device=device)
+            for index in range(1, DROP_SWITCH_COUNT + 1)
+        ),
+    ]
+    timer_entities: dict[tuple[str, str], TimerSwitch] = {}
+
+    if coordinator.native_api_enabled:
+        for timer_id in device_data.timers:
+            timer_switch = TimerSwitch(
+                hass=hass,
+                coordinator=coordinator,
+                device=device,
+                timer_id=timer_id,
+            )
+            timer_entities[(device, timer_id)] = timer_switch
+            switches.append(timer_switch)
+
+    return switches, timer_entities
+
+
+def _prune_stale_timer_entities(
+    ent_reg: er.EntityRegistry,
+    entry_id: str,
+    coordinator: UpdateCoordinator,
+    timer_entities: dict[tuple[str, str], TimerSwitch],
+) -> None:
+    """Remove stale timer switch entries from the registry for synced devices."""
+    if not coordinator.data:
+        return
+
+    synced_prefixes = tuple(
+        f"{Platform.SWITCH}.{dev.lower()}{TIMER_UNIQUE_ID_MARKER}"
+        for dev in coordinator.data
+        if dev in coordinator.timers_synced
+    )
+    if not synced_prefixes:
+        return
+
+    active_unique_ids = {
+        entity.unique_id
+        for entity in timer_entities.values()
+        if entity.unique_id is not None
+    }
+    for ent_entry in list(er.async_entries_for_config_entry(ent_reg, entry_id)):
+        if (
+            ent_entry.domain == Platform.SWITCH
+            and ent_entry.unique_id.startswith(synced_prefixes)
+            and ent_entry.unique_id not in active_unique_ids
+        ):
+            ent_reg.async_remove(ent_entry.entity_id)
+
+
+def _remove_timer_entity(
+    hass: HomeAssistant,
+    ent_reg: er.EntityRegistry,
+    entity: TimerSwitch,
+) -> None:
+    """Remove a deleted timer switch from the entity registry or platform."""
+    entity_id = (
+        ent_reg.async_get_entity_id(Platform.SWITCH, DOMAIN, entity.unique_id)
+        if entity.unique_id is not None
+        else None
+    )
+    ent_entry = ent_reg.async_get(entity_id) if entity_id is not None else None
+    if ent_entry is not None:
+        ent_reg.async_remove(ent_entry.entity_id)
+    elif entity.hass is not None:
+        hass.async_create_task(entity.async_remove())
+
+
+class _TimerEntitySync:
+    """Synchronizes TimerSwitch entities with coordinator updates."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        coordinator: UpdateCoordinator,
+        ent_reg: er.EntityRegistry,
+        async_add_entities: AddEntitiesCallback,
+        timer_entities: dict[tuple[str, str], TimerSwitch],
+    ) -> None:
+        self._hass = hass
+        self._coordinator = coordinator
+        self._ent_reg = ent_reg
+        self._async_add_entities = async_add_entities
+        self._timer_entities = timer_entities
+
+    @callback
+    def sync(self) -> None:
+        """Add newly discovered timers and remove deleted ones."""
+        if self._coordinator.data is None:
+            return
+        current_keys = self._add_new_timers()
+        self._remove_missing_timers(current_keys)
+
+    def _add_new_timers(self) -> set[tuple[str, str]]:
+        """Create and register entities for any newly appeared timers."""
+        current_keys: set[tuple[str, str]] = set()
+        new_entities: list[TimerSwitch] = []
+
+        for device, device_data in (self._coordinator.data or {}).items():
+            for timer_id in device_data.timers:
+                key = (device, timer_id)
+                current_keys.add(key)
+                if key not in self._timer_entities:
+                    entity = TimerSwitch(
+                        hass=self._hass,
+                        coordinator=self._coordinator,
+                        device=device,
+                        timer_id=timer_id,
+                    )
+                    self._timer_entities[key] = entity
+                    new_entities.append(entity)
+
+        if new_entities:
+            self._async_add_entities(new_entities)
+
+        return current_keys
+
+    def _remove_missing_timers(self, current_keys: set[tuple[str, str]]) -> None:
+        """Remove entities for timers that are no longer present."""
+        removed_keys = [
+            key for key in self._timer_entities if key not in current_keys
+        ]
+        for key in removed_keys:
+            entity = self._timer_entities.pop(key)
+            _remove_timer_entity(self._hass, self._ent_reg, entity)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -44,99 +188,23 @@ async def async_setup_entry(
 
     if coordinator.data:
         for device, device_data in coordinator.data.items():
-            switches.append(
-                ShabbatSwitch(hass=hass, coordinator=coordinator, device=device)
+            device_switches, device_timers = _build_device_switches(
+                hass, coordinator, device, device_data
             )
-            switches.append(
-                FixedTemperature(hass=hass, coordinator=coordinator, device=device)
-            )
-            for switch in range(1, DROP_SWITCH_COUNT + 1):
-                switches.append(
-                    DropSwitch(
-                        hass=hass, coordinator=coordinator, index=switch, device=device
-                    )
-                )
-            if coordinator.native_api_enabled:
-                for timer_id in device_data.timers:
-                    timer_switch = TimerSwitch(
-                        hass=hass,
-                        coordinator=coordinator,
-                        device=device,
-                        timer_id=timer_id,
-                    )
-                    timer_entities[(device, timer_id)] = timer_switch
-                    switches.append(timer_switch)
+            switches.extend(device_switches)
+            timer_entities.update(device_timers)
 
     async_add_entities(switches)
 
-    if coordinator.native_api_enabled:
-        ent_reg = er.async_get(hass)
+    if not coordinator.native_api_enabled:
+        return
 
-        if coordinator.data:
-            active_unique_ids = {
-                entity.unique_id
-                for entity in timer_entities.values()
-                if entity.unique_id is not None
-            }
-            synced_prefixes = tuple(
-                f"{Platform.SWITCH}.{dev.lower()}{TIMER_UNIQUE_ID_MARKER}"
-                for dev in coordinator.data
-                if dev in coordinator.timers_synced
-            )
-            if synced_prefixes:
-                for ent_entry in list(
-                    er.async_entries_for_config_entry(ent_reg, entry.entry_id)
-                ):
-                    if (
-                        ent_entry.domain == Platform.SWITCH
-                        and ent_entry.unique_id.startswith(synced_prefixes)
-                        and ent_entry.unique_id not in active_unique_ids
-                    ):
-                        ent_reg.async_remove(ent_entry.entity_id)
-
-        @callback
-        def _sync_timer_entities() -> None:
-            if coordinator.data is None:
-                return
-
-            current_keys: set[tuple[str, str]] = set()
-            new_entities: list[TimerSwitch] = []
-            for device, device_data in coordinator.data.items():
-                for timer_id in device_data.timers:
-                    key = (device, timer_id)
-                    current_keys.add(key)
-                    if key not in timer_entities:
-                        entity = TimerSwitch(
-                            hass=hass,
-                            coordinator=coordinator,
-                            device=device,
-                            timer_id=timer_id,
-                        )
-                        timer_entities[key] = entity
-                        new_entities.append(entity)
-
-            if new_entities:
-                async_add_entities(new_entities)
-
-            removed_keys = [key for key in timer_entities if key not in current_keys]
-            for key in removed_keys:
-                entity = timer_entities.pop(key)
-                entity_id = (
-                    ent_reg.async_get_entity_id(
-                        Platform.SWITCH, DOMAIN, entity.unique_id
-                    )
-                    if entity.unique_id is not None
-                    else None
-                )
-                ent_entry = (
-                    ent_reg.async_get(entity_id) if entity_id is not None else None
-                )
-                if ent_entry is not None:
-                    ent_reg.async_remove(ent_entry.entity_id)
-                elif entity.hass is not None:
-                    hass.async_create_task(entity.async_remove())
-
-        entry.async_on_unload(coordinator.async_add_listener(_sync_timer_entities))
+    ent_reg = er.async_get(hass)
+    _prune_stale_timer_entities(ent_reg, entry.entry_id, coordinator, timer_entities)
+    sync_helper = _TimerEntitySync(
+        hass, coordinator, ent_reg, async_add_entities, timer_entities
+    )
+    entry.async_on_unload(coordinator.async_add_listener(sync_helper.sync))
 
 
 class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):

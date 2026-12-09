@@ -53,6 +53,32 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             else DEFAULT_DEVICE_NAME
         )
 
+    async def _async_update_device_timers(
+        self, device_name: str, device: Device
+    ) -> None:
+        """Fetch timers for one device and preserve previous timers on failure."""
+        if self.native_api is None:
+            return
+
+        try:
+            timers = await self.native_api.get_timers(device_name)
+        except Exception as err:
+            _LOGGER.warning(
+                "Failed to fetch timers for device %s: %s", device_name, err
+            )
+            timers = None
+        else:
+            if timers is None:
+                _LOGGER.warning(
+                    "Failed to fetch timers for device %s", device_name
+                )
+
+        if timers is not None:
+            device.timers = {timer.id: timer for timer in timers}
+            self.timers_synced.add(device_name)
+        elif not device.timers and self.data and device_name in self.data:
+            device.timers = dict(self.data[device_name].timers)
+
     async def _async_update_data(self) -> dict[str, Device]:
         """Fetch data from Dolphin."""
         try:
@@ -62,23 +88,6 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
 
         if self.native_api is not None:
             for device_name, device in devices.items():
-                try:
-                    timers = await self.native_api.get_timers(device_name)
-                except Exception as err:
-                    _LOGGER.warning(
-                        "Failed to fetch timers for device %s: %s", device_name, err
-                    )
-                    timers = None
-                else:
-                    if timers is None:
-                        _LOGGER.warning(
-                            "Failed to fetch timers for device %s", device_name
-                        )
-
-                if timers is not None:
-                    device.timers = {timer.id: timer for timer in timers}
-                    self.timers_synced.add(device_name)
-                elif not device.timers and self.data and device_name in self.data:
-                    device.timers = dict(self.data[device_name].timers)
+                await self._async_update_device_timers(device_name, device)
 
         return devices
