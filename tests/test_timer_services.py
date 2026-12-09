@@ -1,4 +1,4 @@
-"""Tests for Dolphin timer services (set_timer, edit_timer, delete_timer)."""
+"""Tests for Dolphin schedule services (set, edit, and delete schedule)."""
 
 from __future__ import annotations
 
@@ -28,17 +28,17 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DEVICE_NAME,
     ATTR_IS_ONCE,
     ATTR_QUANTITY,
+    ATTR_SCHEDULE_ID,
     ATTR_TIME,
-    ATTR_TIMER_ID,
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
     MAX_TEMP,
-    SERVICE_DELETE_TIMER,
-    SERVICE_EDIT_TIMER,
-    SERVICE_SET_TIMER,
-    TIMER_UNIQUE_ID_MARKER,
+    SCHEDULE_UNIQUE_ID_MARKER,
+    SERVICE_DELETE_SCHEDULE,
+    SERVICE_EDIT_SCHEDULE,
+    SERVICE_SET_SCHEDULE,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from tests.conftest import FakeDolphinCloud
@@ -125,27 +125,27 @@ async def test_services_registered_described_and_removed_on_last_unload(
         hass, fake_dolphin_cloud, entry_id="entry_2", username="user2@example.com"
     )
 
-    for svc in (SERVICE_SET_TIMER, SERVICE_EDIT_TIMER, SERVICE_DELETE_TIMER):
+    for svc in (SERVICE_SET_SCHEDULE, SERVICE_EDIT_SCHEDULE, SERVICE_DELETE_SCHEDULE):
         assert hass.services.has_service(DOMAIN, svc)
 
     descriptions = await ha_service.async_get_all_descriptions(hass)
     assert DOMAIN in descriptions
     assert set(descriptions[DOMAIN]) >= {
-        SERVICE_SET_TIMER,
-        SERVICE_EDIT_TIMER,
-        SERVICE_DELETE_TIMER,
+        SERVICE_SET_SCHEDULE,
+        SERVICE_EDIT_SCHEDULE,
+        SERVICE_DELETE_SCHEDULE,
     }
 
     # Unloading first entry preserves domain services while second entry remains.
     assert await hass.config_entries.async_unload(entry1.entry_id)
     await hass.async_block_till_done()
-    for svc in (SERVICE_SET_TIMER, SERVICE_EDIT_TIMER, SERVICE_DELETE_TIMER):
+    for svc in (SERVICE_SET_SCHEDULE, SERVICE_EDIT_SCHEDULE, SERVICE_DELETE_SCHEDULE):
         assert hass.services.has_service(DOMAIN, svc)
 
-    # Unloading last entry removes all domain timer services.
+    # Unloading last entry removes all domain schedule services.
     assert await hass.config_entries.async_unload(entry2.entry_id)
     await hass.async_block_till_done()
-    for svc in (SERVICE_SET_TIMER, SERVICE_EDIT_TIMER, SERVICE_DELETE_TIMER):
+    for svc in (SERVICE_SET_SCHEDULE, SERVICE_EDIT_SCHEDULE, SERVICE_DELETE_SCHEDULE):
         assert not hass.services.has_service(DOMAIN, svc)
 
 
@@ -168,10 +168,10 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
             ),
         )
 
-        # Recurring timer with duplicate day deduplication and omitted device_name.
+        # Recurring schedule with duplicate day deduplication and omitted device_name.
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_SET_TIMER,
+            SERVICE_SET_SCHEDULE,
             {
                 ATTR_TIME: "07:30",
                 ATTR_DAYS: ["Sun", "Sun", "Tue"],
@@ -192,12 +192,12 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
         assert calls[0].data["quantity"] == "55"
         assert (
             hass.states.get(
-                f"switch.{DEVICE_ID_PRIMARY.lower()}{TIMER_UNIQUE_ID_MARKER}201"
+                f"switch.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}201"
             )
             is not None
         )
 
-        # One-time timer with HH:MM:SS and boundary quantity=MAX_TEMP.
+        # One-time schedule with HH:MM:SS and boundary quantity=MAX_TEMP.
         fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
             (
@@ -220,7 +220,7 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
         )
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_SET_TIMER,
+            SERVICE_SET_SCHEDULE,
             {
                 ATTR_DEVICE_NAME: DEVICE_ID_PRIMARY,
                 ATTR_TIME: "23:59:59",
@@ -234,7 +234,7 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
         assert "202" in coordinator.data[DEVICE_ID_PRIMARY].timers
         assert (
             hass.states.get(
-                f"switch.{DEVICE_ID_PRIMARY.lower()}{TIMER_UNIQUE_ID_MARKER}202"
+                f"switch.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}202"
             )
             is not None
         )
@@ -281,9 +281,9 @@ async def test_edit_and_delete_timer_services(
 
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_EDIT_TIMER,
+            SERVICE_EDIT_SCHEDULE,
             {
-                ATTR_TIMER_ID: 101,
+                ATTR_SCHEDULE_ID: 101,
                 ATTR_TIME: "20:15",
                 ATTR_DAYS: ["Mon", "Wed"],
                 ATTR_IS_ONCE: False,
@@ -303,12 +303,12 @@ async def test_edit_and_delete_timer_services(
         assert edit_calls[0].data["isOnce"] == "0"
         assert edit_calls[0].data["quantity"] == "60"
 
-        # Delete timer removes it after immediate refresh.
+        # Delete schedule removes it after immediate refresh.
         fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_DELETE_TIMER,
-            {ATTR_TIMER_ID: "101"},
+            SERVICE_DELETE_SCHEDULE,
+            {ATTR_SCHEDULE_ID: "101"},
             blocking=True,
         )
         await hass.async_block_till_done()
@@ -321,7 +321,7 @@ async def test_edit_and_delete_timer_services(
         assert delete_calls[0].data["ID"] == "101"
         assert (
             hass.states.get(
-                f"switch.{DEVICE_ID_PRIMARY.lower()}{TIMER_UNIQUE_ID_MARKER}101"
+                f"switch.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101"
             )
             is None
         )
@@ -337,19 +337,19 @@ async def test_services_raise_when_native_api_disabled(
     """All timer services raise ServiceValidationError when native API is disabled."""
     for service_name, payload in (
         (
-            SERVICE_SET_TIMER,
+            SERVICE_SET_SCHEDULE,
             {ATTR_TIME: "07:00", ATTR_DAYS: ["Sun"], ATTR_QUANTITY: 40},
         ),
         (
-            SERVICE_EDIT_TIMER,
+            SERVICE_EDIT_SCHEDULE,
             {
-                ATTR_TIMER_ID: "101",
+                ATTR_SCHEDULE_ID: "101",
                 ATTR_TIME: "07:00",
                 ATTR_DAYS: ["Sun"],
                 ATTR_QUANTITY: 40,
             },
         ),
-        (SERVICE_DELETE_TIMER, {ATTR_TIMER_ID: "101"}),
+        (SERVICE_DELETE_SCHEDULE, {ATTR_SCHEDULE_ID: "101"}),
     ):
         with pytest.raises(
             ServiceValidationError,
@@ -375,7 +375,7 @@ async def test_multi_device_and_missing_device_resolution(
             with pytest.raises(ServiceValidationError, match="Multiple Dolphin"):
                 await hass.services.async_call(
                     DOMAIN,
-                    SERVICE_SET_TIMER,
+                    SERVICE_SET_SCHEDULE,
                     {ATTR_TIME: "08:00", ATTR_IS_ONCE: True, ATTR_QUANTITY: 30},
                     blocking=True,
                 )
@@ -385,8 +385,8 @@ async def test_multi_device_and_missing_device_resolution(
                 with pytest.raises(ServiceValidationError):
                     await hass.services.async_call(
                         DOMAIN,
-                        SERVICE_DELETE_TIMER,
-                        {ATTR_TIMER_ID: "101", ATTR_DEVICE_NAME: bad_device},
+                        SERVICE_DELETE_SCHEDULE,
+                        {ATTR_SCHEDULE_ID: "101", ATTR_DEVICE_NAME: bad_device},
                         blocking=True,
                     )
 
@@ -394,7 +394,7 @@ async def test_multi_device_and_missing_device_resolution(
             cloud.set_error(ENDPOINT_SET_TIMER, _done_ok())
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_SET_TIMER,
+                SERVICE_SET_SCHEDULE,
                 {
                     ATTR_DEVICE_NAME: DEVICE_ID_SECONDARY,
                     ATTR_TIME: "08:00",
@@ -413,8 +413,8 @@ async def test_multi_device_and_missing_device_resolution(
             with pytest.raises(ServiceValidationError, match="No Dolphin devices"):
                 await hass.services.async_call(
                     DOMAIN,
-                    SERVICE_DELETE_TIMER,
-                    {ATTR_TIMER_ID: "101"},
+                    SERVICE_DELETE_SCHEDULE,
+                    {ATTR_SCHEDULE_ID: "101"},
                     blocking=True,
                 )
         finally:
@@ -466,8 +466,8 @@ async def test_multi_coordinator_cross_entry_resolution(
             ):
                 await hass.services.async_call(
                     DOMAIN,
-                    SERVICE_DELETE_TIMER,
-                    {ATTR_TIMER_ID: "101", ATTR_DEVICE_NAME: DEVICE_ID_PRIMARY},
+                    SERVICE_DELETE_SCHEDULE,
+                    {ATTR_SCHEDULE_ID: "101", ATTR_DEVICE_NAME: DEVICE_ID_PRIMARY},
                     blocking=True,
                 )
 
@@ -475,8 +475,8 @@ async def test_multi_coordinator_cross_entry_resolution(
             cloud.set_error(ENDPOINT_DELETE_TIMER, _done_ok())
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_DELETE_TIMER,
-                {ATTR_TIMER_ID: "101", ATTR_DEVICE_NAME: DEVICE_ID_SECONDARY},
+                SERVICE_DELETE_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "101", ATTR_DEVICE_NAME: DEVICE_ID_SECONDARY},
                 blocking=True,
             )
             assert len(cloud.get_calls(ENDPOINT_DELETE_TIMER)) == 1
@@ -540,13 +540,13 @@ async def test_set_and_edit_timer_validation_errors(
     try:
         with pytest.raises(ServiceValidationError):
             await hass.services.async_call(
-                DOMAIN, SERVICE_SET_TIMER, bad_payload, blocking=True
+                DOMAIN, SERVICE_SET_SCHEDULE, bad_payload, blocking=True
             )
         with pytest.raises(ServiceValidationError):
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_EDIT_TIMER,
-                {ATTR_TIMER_ID: "101", **bad_payload},
+                SERVICE_EDIT_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "101", **bad_payload},
                 blocking=True,
             )
         assert fake_dolphin_cloud.get_calls(ENDPOINT_SET_TIMER) == []
@@ -569,7 +569,7 @@ async def test_empty_days_without_is_once_error_message(
         ):
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_SET_TIMER,
+                SERVICE_SET_SCHEDULE,
                 {
                     ATTR_TIME: "07:30",
                     ATTR_DAYS: [],
@@ -599,16 +599,16 @@ async def test_edit_and_delete_timer_invalid_timer_id(
         }
         delete_data: dict[str, Any] = {}
         if bad_timer_id is not None:
-            edit_data[ATTR_TIMER_ID] = bad_timer_id
-            delete_data[ATTR_TIMER_ID] = bad_timer_id
+            edit_data[ATTR_SCHEDULE_ID] = bad_timer_id
+            delete_data[ATTR_SCHEDULE_ID] = bad_timer_id
 
-        with pytest.raises(ServiceValidationError):
+        with pytest.raises(ServiceValidationError, match="schedule_id must"):
             await hass.services.async_call(
-                DOMAIN, SERVICE_EDIT_TIMER, edit_data, blocking=True
+                DOMAIN, SERVICE_EDIT_SCHEDULE, edit_data, blocking=True
             )
-        with pytest.raises(ServiceValidationError):
+        with pytest.raises(ServiceValidationError, match="schedule_id must"):
             await hass.services.async_call(
-                DOMAIN, SERVICE_DELETE_TIMER, delete_data, blocking=True
+                DOMAIN, SERVICE_DELETE_SCHEDULE, delete_data, blocking=True
             )
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
@@ -627,30 +627,30 @@ async def test_api_failures_raise_home_assistant_error(
         fake_dolphin_cloud.set_error(ENDPOINT_EDIT_TIMER, (500, HTML_ERROR_BODY))
         fake_dolphin_cloud.set_error(ENDPOINT_DELETE_TIMER, (500, HTML_ERROR_BODY))
 
-        with pytest.raises(HomeAssistantError, match="Failed to set timer"):
+        with pytest.raises(HomeAssistantError, match="Failed to set schedule"):
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_SET_TIMER,
+                SERVICE_SET_SCHEDULE,
                 {ATTR_TIME: "07:30", ATTR_DAYS: ["Sun"], ATTR_QUANTITY: 40},
                 blocking=True,
             )
-        with pytest.raises(HomeAssistantError, match="Failed to edit timer"):
+        with pytest.raises(HomeAssistantError, match="Failed to edit schedule"):
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_EDIT_TIMER,
+                SERVICE_EDIT_SCHEDULE,
                 {
-                    ATTR_TIMER_ID: "101",
+                    ATTR_SCHEDULE_ID: "101",
                     ATTR_TIME: "07:30",
                     ATTR_DAYS: ["Sun"],
                     ATTR_QUANTITY: 40,
                 },
                 blocking=True,
             )
-        with pytest.raises(HomeAssistantError, match="Failed to delete timer"):
+        with pytest.raises(HomeAssistantError, match="Failed to delete schedule"):
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_DELETE_TIMER,
-                {ATTR_TIMER_ID: "101"},
+                SERVICE_DELETE_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "101"},
                 blocking=True,
             )
 
@@ -674,7 +674,7 @@ async def test_set_and_edit_timer_flexible_inputs(
         # and is_once: None -> False.
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_SET_TIMER,
+            SERVICE_SET_SCHEDULE,
             {
                 ATTR_TIME: "7:30",
                 ATTR_DAYS: "sun, mon, SUN",
@@ -686,7 +686,7 @@ async def test_set_and_edit_timer_flexible_inputs(
         # datetime.time, days: None with is_once: True, whole-number float shower count.
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_SET_TIMER,
+            SERVICE_SET_SCHEDULE,
             {
                 ATTR_TIME: dt_time(7, 30, 5),
                 ATTR_DAYS: None,
@@ -695,13 +695,13 @@ async def test_set_and_edit_timer_flexible_inputs(
             },
             blocking=True,
         )
-        # edit_timer with 1-digit hour + seconds, case-insensitive list days,
+        # edit_schedule with 1-digit hour + seconds, case-insensitive list days,
         # and datetime.time without seconds.
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_EDIT_TIMER,
+            SERVICE_EDIT_SCHEDULE,
             {
-                ATTR_TIMER_ID: "101",
+                ATTR_SCHEDULE_ID: "101",
                 ATTR_TIME: "7:30:05",
                 ATTR_DAYS: ["tue", "WED", "Tue"],
                 ATTR_IS_ONCE: None,
@@ -711,9 +711,9 @@ async def test_set_and_edit_timer_flexible_inputs(
         )
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_EDIT_TIMER,
+            SERVICE_EDIT_SCHEDULE,
             {
-                ATTR_TIMER_ID: "101",
+                ATTR_SCHEDULE_ID: "101",
                 ATTR_TIME: dt_time(8, 5),
                 ATTR_DAYS: "fri",
                 ATTR_QUANTITY: 45,
@@ -772,13 +772,13 @@ async def test_edit_and_delete_timer_ownership_validation(
 
         with pytest.raises(
             ServiceValidationError,
-            match=f"Timer 999 not found for device {DEVICE_ID_PRIMARY}",
+            match=f"Schedule 999 not found for device {DEVICE_ID_PRIMARY}",
         ):
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_EDIT_TIMER,
+                SERVICE_EDIT_SCHEDULE,
                 {
-                    ATTR_TIMER_ID: "999",
+                    ATTR_SCHEDULE_ID: "999",
                     ATTR_TIME: "07:30",
                     ATTR_DAYS: ["Sun"],
                     ATTR_QUANTITY: 45,
@@ -788,12 +788,12 @@ async def test_edit_and_delete_timer_ownership_validation(
 
         with pytest.raises(
             ServiceValidationError,
-            match=f"Timer 999 not found for device {DEVICE_ID_PRIMARY}",
+            match=f"Schedule 999 not found for device {DEVICE_ID_PRIMARY}",
         ):
             await hass.services.async_call(
                 DOMAIN,
-                SERVICE_DELETE_TIMER,
-                {ATTR_TIMER_ID: "999"},
+                SERVICE_DELETE_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "999"},
                 blocking=True,
             )
 
@@ -823,9 +823,9 @@ async def test_edit_and_delete_timer_ownership_validation(
 
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_EDIT_TIMER,
+            SERVICE_EDIT_SCHEDULE,
             {
-                ATTR_TIMER_ID: "999",
+                ATTR_SCHEDULE_ID: "999",
                 ATTR_TIME: "07:30",
                 ATTR_DAYS: ["Sun"],
                 ATTR_QUANTITY: 45,
@@ -834,8 +834,8 @@ async def test_edit_and_delete_timer_ownership_validation(
         )
         await hass.services.async_call(
             DOMAIN,
-            SERVICE_DELETE_TIMER,
-            {ATTR_TIMER_ID: "999"},
+            SERVICE_DELETE_SCHEDULE,
+            {ATTR_SCHEDULE_ID: "999"},
             blocking=True,
         )
         assert len(fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_TIMER)) == 1
@@ -852,7 +852,7 @@ def test_services_yaml_and_translations_quantity_metadata() -> None:
     strings_json = json.loads((component_dir / "strings.json").read_text())
     en_json = json.loads((component_dir / "translations" / "en.json").read_text())
 
-    for svc in (SERVICE_SET_TIMER, SERVICE_EDIT_TIMER):
+    for svc in (SERVICE_SET_SCHEDULE, SERVICE_EDIT_SCHEDULE):
         yaml_qty = services_yaml[svc]["fields"]["quantity"]
         strings_qty = strings_json["services"][svc]["fields"]["quantity"]
         en_qty = en_json["services"][svc]["fields"]["quantity"]

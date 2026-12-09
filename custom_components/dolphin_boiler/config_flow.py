@@ -17,7 +17,7 @@ from .API.dolphin_native import DolphinNative
 from .const import (
     API_AUTH_FAILED,
     ATTR_DEVICE_NAME,
-    ATTR_TIMER_ID,
+    ATTR_SCHEDULE_ID,
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
@@ -35,6 +35,26 @@ from .timer_form import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+_STEP_USER = "user"
+_STEP_INIT = "init"
+_STEP_SETTINGS = "settings"
+_STEP_ADD_SCHEDULE = "add_schedule"
+_STEP_EDIT_SCHEDULE = "edit_schedule"
+_STEP_EDIT_SCHEDULE_DETAILS = "edit_schedule_details"
+_STEP_DELETE_SCHEDULE = "delete_schedule"
+
+_ERROR_FIELD_BASE = "base"
+_ERROR_AUTH = "auth"
+_ERROR_NATIVE_AUTH = "native_auth"
+_ERROR_SCHEDULE_ACTION_FAILED = "schedule_action_failed"
+
+_ABORT_NATIVE_API_UNAVAILABLE = "native_api_unavailable"
+_ABORT_NO_SCHEDULES = "no_schedules"
+_ABORT_SCHEDULE_NOT_FOUND = "schedule_not_found"
+_ABORT_SCHEDULE_ADDED = "schedule_added"
+_ABORT_SCHEDULE_UPDATED = "schedule_updated"
+_ABORT_SCHEDULE_DELETED = "schedule_deleted"
 
 
 def is_native_api_enabled(entry: config_entries.ConfigEntry) -> bool:
@@ -85,13 +105,13 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
 
             if not await self._test_credentials(username, password):
-                self._errors["base"] = "auth"
+                self._errors[_ERROR_FIELD_BASE] = _ERROR_AUTH
                 return await self._show_config_form(user_input)
 
             if enable_native_api and not await _test_native_credentials(
                 self.hass, username, password
             ):
-                self._errors["base"] = "native_auth"
+                self._errors[_ERROR_FIELD_BASE] = _ERROR_NATIVE_AUTH
                 return await self._show_config_form(user_input)
 
             return self.async_create_entry(
@@ -107,7 +127,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         defaults = user_input or {}
         return self.async_show_form(
-            step_id="user",
+            step_id=_STEP_USER,
             data_schema=cast(
                 Any,
                 vol.Schema(
@@ -199,11 +219,11 @@ class DolphinOptionsFlow(config_entries.OptionsFlow):
         context = self._get_native_context()
         if is_native_api_enabled(self.config_entry) and context is not None:
             coordinator, _ = context
-            menu_options = ["settings", "add_timer"]
+            menu_options = [_STEP_SETTINGS, _STEP_ADD_SCHEDULE]
             if collect_timer_choices(coordinator):
-                menu_options.extend(["edit_timer", "delete_timer"])
+                menu_options.extend([_STEP_EDIT_SCHEDULE, _STEP_DELETE_SCHEDULE])
             return self.async_show_menu(
-                step_id="init",
+                step_id=_STEP_INIT,
                 menu_options=menu_options,
             )
 
@@ -226,22 +246,22 @@ class DolphinOptionsFlow(config_entries.OptionsFlow):
                 return self.async_create_entry(
                     title="", data={CONF_ENABLE_NATIVE_API: enable_native_api}
                 )
-            errors["base"] = "native_auth"
+            errors[_ERROR_FIELD_BASE] = _ERROR_NATIVE_AUTH
 
         schema = vol.Schema(
             {vol.Optional(CONF_ENABLE_NATIVE_API, default=default_enabled): bool}
         )
         return self.async_show_form(
-            step_id="settings", data_schema=cast(Any, schema), errors=errors
+            step_id=_STEP_SETTINGS, data_schema=cast(Any, schema), errors=errors
         )
 
-    async def async_step_add_timer(
+    async def async_step_add_schedule(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Add a new Dolphin cloud timer."""
+        """Add a new Dolphin cloud schedule."""
         context = self._get_native_context()
         if context is None:
-            return self.async_abort(reason="native_api_unavailable")
+            return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
         coordinator, native_api = context
 
         device_names = list(coordinator.data.keys())
@@ -256,60 +276,60 @@ class DolphinOptionsFlow(config_entries.OptionsFlow):
                 else user_input.get(ATTR_DEVICE_NAME)
             )
             if not isinstance(device_name, str) or device_name not in coordinator.data:
-                return self.async_abort(reason="native_api_unavailable")
+                return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
             default_device = device_name
             defaults = defaults.with_user_input(user_input)
             validated = validate_timer_input(user_input)
             if isinstance(validated, str):
-                errors["base"] = validated
+                errors[_ERROR_FIELD_BASE] = validated
             elif await self._async_execute_timer_action(
                 coordinator,
                 native_api.set_timer(device_name, *validated),
-                error_context="creating Dolphin timer",
+                error_context="creating Dolphin schedule",
             ):
-                return self.async_abort(reason="timer_added")
+                return self.async_abort(reason=_ABORT_SCHEDULE_ADDED)
             else:
-                errors["base"] = "timer_action_failed"
+                errors[_ERROR_FIELD_BASE] = _ERROR_SCHEDULE_ACTION_FAILED
 
         schema = build_add_timer_schema(
             coordinator, device_names, default_device, defaults
         )
         return self.async_show_form(
-            step_id="add_timer", data_schema=cast(Any, schema), errors=errors
+            step_id=_STEP_ADD_SCHEDULE, data_schema=cast(Any, schema), errors=errors
         )
 
-    async def async_step_edit_timer(
+    async def async_step_edit_schedule(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Select an existing Dolphin cloud timer to edit."""
+        """Select an existing Dolphin cloud schedule to edit."""
         context = self._get_native_context()
         if context is None:
-            return self.async_abort(reason="native_api_unavailable")
+            return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
         coordinator, _ = context
 
         choices = collect_timer_choices(coordinator)
         if not choices:
-            return self.async_abort(reason="no_timers")
+            return self.async_abort(reason=_ABORT_NO_SCHEDULES)
 
         if user_input is not None:
             resolved = resolve_timer_choice(choices, user_input)
             if resolved is None:
-                return self.async_abort(reason="timer_not_found")
+                return self.async_abort(reason=_ABORT_SCHEDULE_NOT_FOUND)
             self._edit_device, self._edit_timer_id = resolved
-            return await self.async_step_edit_timer_details()
+            return await self.async_step_edit_schedule_details()
 
         return self.async_show_form(
-            step_id="edit_timer",
+            step_id=_STEP_EDIT_SCHEDULE,
             data_schema=cast(Any, build_timer_select_schema(choices)),
         )
 
-    async def async_step_edit_timer_details(
+    async def async_step_edit_schedule_details(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Edit the selected Dolphin cloud timer."""
+        """Edit the selected Dolphin cloud schedule."""
         context = self._get_native_context()
         if context is None:
-            return self.async_abort(reason="native_api_unavailable")
+            return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
         coordinator, native_api = context
 
         device_name, timer_id = self._edit_device, self._edit_timer_id
@@ -319,7 +339,7 @@ class DolphinOptionsFlow(config_entries.OptionsFlow):
             or device_name not in coordinator.data
             or timer_id not in coordinator.data[device_name].timers
         ):
-            return self.async_abort(reason="timer_not_found")
+            return self.async_abort(reason=_ABORT_SCHEDULE_NOT_FOUND)
 
         defaults = TimerFormDefaults.from_timer(
             coordinator.data[device_name].timers[timer_id]
@@ -330,52 +350,54 @@ class DolphinOptionsFlow(config_entries.OptionsFlow):
             defaults = defaults.with_user_input(user_input)
             validated = validate_timer_input(user_input)
             if isinstance(validated, str):
-                errors["base"] = validated
+                errors[_ERROR_FIELD_BASE] = validated
             elif await self._async_execute_timer_action(
                 coordinator,
                 native_api.edit_timer(timer_id, device_name, *validated),
-                error_context=f"updating Dolphin timer '{timer_id}'",
+                error_context=f"updating Dolphin schedule '{timer_id}'",
             ):
-                return self.async_abort(reason="timer_updated")
+                return self.async_abort(reason=_ABORT_SCHEDULE_UPDATED)
             else:
-                errors["base"] = "timer_action_failed"
+                errors[_ERROR_FIELD_BASE] = _ERROR_SCHEDULE_ACTION_FAILED
 
         schema = vol.Schema(build_timer_fields_schema(defaults))
         return self.async_show_form(
-            step_id="edit_timer_details", data_schema=cast(Any, schema), errors=errors
+            step_id=_STEP_EDIT_SCHEDULE_DETAILS,
+            data_schema=cast(Any, schema),
+            errors=errors,
         )
 
-    async def async_step_delete_timer(
+    async def async_step_delete_schedule(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Select and delete a Dolphin cloud timer."""
+        """Select and delete a Dolphin cloud schedule."""
         context = self._get_native_context()
         if context is None:
-            return self.async_abort(reason="native_api_unavailable")
+            return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
         coordinator, native_api = context
 
         choices = collect_timer_choices(coordinator)
         if not choices:
-            return self.async_abort(reason="no_timers")
+            return self.async_abort(reason=_ABORT_NO_SCHEDULES)
 
         errors: dict[str, str] = {}
-        default_timer: Any = vol.UNDEFINED
+        default_schedule: Any = vol.UNDEFINED
 
         if user_input is not None:
             resolved = resolve_timer_choice(choices, user_input)
             if resolved is None:
-                return self.async_abort(reason="timer_not_found")
-            default_timer = user_input[ATTR_TIMER_ID]
+                return self.async_abort(reason=_ABORT_SCHEDULE_NOT_FOUND)
+            default_schedule = user_input[ATTR_SCHEDULE_ID]
             _, timer_id = resolved
             if await self._async_execute_timer_action(
                 coordinator,
                 native_api.delete_timer(timer_id),
-                error_context=f"deleting Dolphin timer '{timer_id}'",
+                error_context=f"deleting Dolphin schedule '{timer_id}'",
             ):
-                return self.async_abort(reason="timer_deleted")
-            errors["base"] = "timer_action_failed"
+                return self.async_abort(reason=_ABORT_SCHEDULE_DELETED)
+            errors[_ERROR_FIELD_BASE] = _ERROR_SCHEDULE_ACTION_FAILED
 
-        schema = build_timer_select_schema(choices, default=default_timer)
+        schema = build_timer_select_schema(choices, default=default_schedule)
         return self.async_show_form(
-            step_id="delete_timer", data_schema=cast(Any, schema), errors=errors
+            step_id=_STEP_DELETE_SCHEDULE, data_schema=cast(Any, schema), errors=errors
         )

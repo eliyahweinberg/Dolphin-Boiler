@@ -1,6 +1,6 @@
-set_timer:
-  name: Set timer
-  description: Create a new Dolphin boiler timer.
+set_schedule:
+  name: Set schedule
+  description: Create a new Dolphin boiler schedule.
   fields:
     device_name:
       name: Device name
@@ -18,7 +18,7 @@ set_timer:
         time:
     days:
       name: Days
-      description: Days of the week for recurring timers (required unless is_once is true).
+      description: Days of the week for recurring schedules (required unless is_once is true).
       required: false
       example:
         - Sun
@@ -37,7 +37,7 @@ set_timer:
             - Sat
     is_once:
       name: Run once
-      description: Run the timer once instead of repeating weekly.
+      description: Run the schedule once instead of repeating weekly.
       required: false
       default: false
       selector:
@@ -54,13 +54,13 @@ set_timer:
           step: 1
           mode: box
 
-edit_timer:
-  name: Edit timer
-  description: Update an existing Dolphin boiler timer.
+edit_schedule:
+  name: Edit schedule
+  description: Update an existing Dolphin boiler schedule.
   fields:
-    timer_id:
-      name: Timer ID
-      description: Identifier of the timer to update.
+    schedule_id:
+      name: Schedule ID
+      description: Identifier of the schedule to update.
       required: true
       example: "101"
       selector:
@@ -81,7 +81,7 @@ edit_timer:
         time:
     days:
       name: Days
-      description: Days of the week for recurring timers (required unless is_once is true).
+      description: Days of the week for recurring schedules (required unless is_once is true).
       required: false
       example:
         - Sun
@@ -100,7 +100,7 @@ edit_timer:
             - Sat
     is_once:
       name: Run once
-      description: Run the timer once instead of repeating weekly.
+      description: Run the schedule once instead of repeating weekly.
       required: false
       default: false
       selector:
@@ -117,13 +117,13 @@ edit_timer:
           step: 1
           mode: box
 
-delete_timer:
-  name: Delete timer
-  description: Delete an existing Dolphin boiler timer.
+delete_schedule:
+  name: Delete schedule
+  description: Delete an existing Dolphin boiler schedule.
   fields:
-    timer_id:
-      name: Timer ID
-      description: Identifier of the timer to delete.
+    schedule_id:
+      name: Schedule ID
+      description: Identifier of the schedule to delete.
       required: true
       example: "101"
       selector:

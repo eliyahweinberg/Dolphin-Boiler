@@ -7,10 +7,10 @@
         "data": {
           "Username": "Email",
           "Password": "Password",
-          "enable_native_api": "Enable native mobile API (timers)"
+          "enable_native_api": "Enable native mobile API (schedules)"
         },
         "data_description": {
-          "enable_native_api": "Optional: enables managing Dolphin schedules and timers via the native mobile API using the same account credentials."
+          "enable_native_api": "Optional: enables managing Dolphin schedules via the native mobile API using the same account credentials."
         }
       }
     },
@@ -26,26 +26,26 @@
     "step": {
       "init": {
         "title": "Dolphin Boiler Options",
-        "description": "Manage Dolphin Boiler settings and cloud timers.",
+        "description": "Manage Dolphin Boiler settings and cloud schedules.",
         "menu_options": {
           "settings": "Integration settings",
-          "add_timer": "Add timer",
-          "edit_timer": "Edit timer",
-          "delete_timer": "Delete timer"
+          "add_schedule": "Add schedule",
+          "edit_schedule": "Edit schedule",
+          "delete_schedule": "Delete schedule"
         }
       },
       "settings": {
         "title": "Dolphin Boiler Settings",
         "data": {
-          "enable_native_api": "Enable native mobile API (timers)"
+          "enable_native_api": "Enable native mobile API (schedules)"
         },
         "data_description": {
-          "enable_native_api": "Optional: enables managing Dolphin schedules and timers via the native mobile API using the stored account credentials."
+          "enable_native_api": "Optional: enables managing Dolphin schedules via the native mobile API using the stored account credentials."
         }
       },
-      "add_timer": {
-        "title": "Add Dolphin Timer",
-        "description": "Create a new Dolphin cloud boiler timer.",
+      "add_schedule": {
+        "title": "Add Dolphin Schedule",
+        "description": "Create a new Dolphin cloud boiler schedule.",
         "data": {
           "device_name": "Device",
           "time": "Start time",
@@ -54,23 +54,23 @@
           "quantity": "Quantity"
         },
         "data_description": {
-          "device_name": "Select the Dolphin boiler for this timer.",
+          "device_name": "Select the Dolphin boiler for this schedule.",
           "time": "Scheduled start time (24-hour format).",
-          "days": "Days of the week for recurring timers (required unless Run once is enabled).",
-          "is_once": "Run the timer once instead of repeating weekly.",
+          "days": "Days of the week for recurring schedules (required unless Run once is enabled).",
+          "is_once": "Run the schedule once instead of repeating weekly.",
           "quantity": "Shower count (1–6) or target water temperature (37–71°C)."
         }
       },
-      "edit_timer": {
-        "title": "Edit Dolphin Timer",
-        "description": "Select a Dolphin cloud timer to edit.",
+      "edit_schedule": {
+        "title": "Edit Dolphin Schedule",
+        "description": "Select a Dolphin cloud schedule to edit.",
         "data": {
-          "timer_id": "Timer"
+          "schedule_id": "Schedule"
         }
       },
-      "edit_timer_details": {
-        "title": "Edit Timer Details",
-        "description": "Update the schedule and heating target for this timer.",
+      "edit_schedule_details": {
+        "title": "Edit Schedule Details",
+        "description": "Update the time, days, and heating target for this schedule.",
         "data": {
           "time": "Start time",
           "days": "Days",
@@ -79,16 +79,16 @@
         },
         "data_description": {
           "time": "Scheduled start time (24-hour format).",
-          "days": "Days of the week for recurring timers (required unless Run once is enabled).",
-          "is_once": "Run the timer once instead of repeating weekly.",
+          "days": "Days of the week for recurring schedules (required unless Run once is enabled).",
+          "is_once": "Run the schedule once instead of repeating weekly.",
           "quantity": "Shower count (1–6) or target water temperature (37–71°C)."
         }
       },
-      "delete_timer": {
-        "title": "Delete Dolphin Timer",
-        "description": "Select a Dolphin cloud timer to delete.",
+      "delete_schedule": {
+        "title": "Delete Dolphin Schedule",
+        "description": "Select a Dolphin cloud schedule to delete.",
         "data": {
-          "timer_id": "Timer"
+          "schedule_id": "Schedule"
         }
       }
     },
@@ -97,21 +97,21 @@
       "days_required": "Select at least one day or enable Run once.",
       "invalid_time": "Enter a valid 24-hour time in HH:MM or HH:MM:SS format.",
       "invalid_quantity": "Enter a whole number between 1 and 71.",
-      "timer_action_failed": "Failed to save timer changes with Dolphin cloud. Please try again."
+      "schedule_action_failed": "Failed to save schedule changes with Dolphin cloud. Please try again."
     },
     "abort": {
       "native_api_unavailable": "Native mobile API is not available for this Dolphin entry.",
-      "no_timers": "No timers are currently configured on this Dolphin account.",
-      "timer_not_found": "The selected timer could not be found.",
-      "timer_added": "Timer added successfully.",
-      "timer_updated": "Timer updated successfully.",
-      "timer_deleted": "Timer deleted successfully."
+      "no_schedules": "No schedules are currently configured on this Dolphin account.",
+      "schedule_not_found": "The selected schedule could not be found.",
+      "schedule_added": "Schedule added successfully.",
+      "schedule_updated": "Schedule updated successfully.",
+      "schedule_deleted": "Schedule deleted successfully."
     }
   },
   "services": {
-    "set_timer": {
-      "name": "Set timer",
-      "description": "Create a new Dolphin boiler timer.",
+    "set_schedule": {
+      "name": "Set schedule",
+      "description": "Create a new Dolphin boiler schedule.",
       "fields": {
         "device_name": {
           "name": "Device name",
@@ -123,11 +123,11 @@
         },
         "days": {
           "name": "Days",
-          "description": "Days of the week for recurring timers (required unless is_once is true)."
+          "description": "Days of the week for recurring schedules (required unless is_once is true)."
         },
         "is_once": {
           "name": "Run once",
-          "description": "Run the timer once instead of repeating weekly."
+          "description": "Run the schedule once instead of repeating weekly."
         },
         "quantity": {
           "name": "Quantity",
@@ -135,13 +135,13 @@
         }
       }
     },
-    "edit_timer": {
-      "name": "Edit timer",
-      "description": "Update an existing Dolphin boiler timer.",
+    "edit_schedule": {
+      "name": "Edit schedule",
+      "description": "Update an existing Dolphin boiler schedule.",
       "fields": {
-        "timer_id": {
-          "name": "Timer ID",
-          "description": "Identifier of the timer to update."
+        "schedule_id": {
+          "name": "Schedule ID",
+          "description": "Identifier of the schedule to update."
         },
         "device_name": {
           "name": "Device name",
@@ -153,11 +153,11 @@
         },
         "days": {
           "name": "Days",
-          "description": "Days of the week for recurring timers (required unless is_once is true)."
+          "description": "Days of the week for recurring schedules (required unless is_once is true)."
         },
         "is_once": {
           "name": "Run once",
-          "description": "Run the timer once instead of repeating weekly."
+          "description": "Run the schedule once instead of repeating weekly."
         },
         "quantity": {
           "name": "Quantity",
@@ -165,13 +165,13 @@
         }
       }
     },
-    "delete_timer": {
-      "name": "Delete timer",
-      "description": "Delete an existing Dolphin boiler timer.",
+    "delete_schedule": {
+      "name": "Delete schedule",
+      "description": "Delete an existing Dolphin boiler schedule.",
       "fields": {
-        "timer_id": {
-          "name": "Timer ID",
-          "description": "Identifier of the timer to delete."
+        "schedule_id": {
+          "name": "Schedule ID",
+          "description": "Identifier of the schedule to delete."
         },
         "device_name": {
           "name": "Device name",

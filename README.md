@@ -55,46 +55,47 @@ A device is created for each dolphin unit. Each device contains:
 - `Fixed temperature switch`
 - `Sabbath mode switch`
 - `Shower switches`
-- `Timer switches` *(optional, when Native Mobile API is enabled)*
+- `Schedule switches` *(optional, when Native Mobile API is enabled)*
 
-## Native Mobile API & Timers (Optional)
+## Native Mobile API & Schedules (Optional)
 
-During initial integration setup, you can toggle the **Enable native mobile API (timers)** switch (disabled by default), or enable/disable it later under **Settings → Devices & Services → Dolphin Boiler → Configure**.
+During initial integration setup, you can toggle the **Enable native mobile API (schedules)** switch (disabled by default), or enable/disable it later under **Settings → Devices & Services → Dolphin Boiler → Configure**.
 
-When enabled, the integration authenticates with Dolphin's native mobile API (`/API/`) using your same account credentials solely for cloud timer management, while all boiler control and telemetry continue using the standard Home Assistant API (`/HA/V1/`).
+When enabled, the integration authenticates with Dolphin's native mobile API (`/API/`) using your same account credentials solely for cloud schedule management, while all boiler control and telemetry continue using the standard Home Assistant API (`/HA/V1/`).
 
-### Timer Entities
+### Schedule Entities
 
-Each configured cloud timer is added directly under the **Dolphin device** as a dynamic `switch` entity (`switch.<device>_timer_<timer_id>`):
+Each configured cloud schedule is added directly under the **Dolphin device** as a dynamic `switch` entity (`switch.<device>_schedule_<schedule_id>`):
 
-- Turn the switch **on** or **off** from the device page or dashboards to enable or disable the timer.
-- Entities are automatically added and removed as timers are created or deleted.
-- State attributes include `timer_id`, `time`, `days`, `is_once`, `quantity`, and `label`.
+- Entities are named `HH:MM - <target>` (e.g., `07:30 - 3 Showers` or `07:30 - 55°C`), showing the shower count whenever the target is `1–6` or matches one of the device's configured shower temperatures.
+- Turn the switch **on** or **off** from the device page or dashboards to enable or disable the schedule.
+- Entities are automatically added and removed as schedules are created or deleted.
+- State attributes include `schedule_id`, `time`, `days`, `is_once`, `quantity`, and `label`.
 
-### Managing Timers in the UI
+### Managing Schedules in the UI
 
 When the native mobile API is enabled, click **Configure** under **Settings → Devices & Services → Dolphin Boiler** to open the options menu:
 
 - **Integration settings**: Enable or disable the native mobile API.
-- **Add timer**: Create a new cloud timer using native time, weekday multi-select, run-once, and quantity selectors.
-- **Edit timer**: Select an existing cloud timer and update its schedule or quantity.
-- **Delete timer**: Remove an existing cloud timer.
+- **Add schedule**: Create a new cloud schedule using native time, weekday multi-select, run-once, and quantity selectors.
+- **Edit schedule**: Select an existing cloud schedule and update its time, days, or quantity.
+- **Delete schedule**: Remove an existing cloud schedule.
 
-Changes refresh immediately and automatically add, update, or remove the corresponding timer `switch` entities on your Dolphin device.
+Changes refresh immediately and automatically add, update, or remove the corresponding schedule `switch` entities on your Dolphin device.
 
-### Timer Actions (Services)
+### Schedule Actions (Services)
 
 For automations and scripts (or manual calls via **Developer Tools → Actions**), the integration also provides Home Assistant actions (services):
 
-- **`dolphin_boiler.set_timer`**: Create a new timer.
+- **`dolphin_boiler.set_schedule`**: Create a new schedule.
   - `time` *(required)*: Start time in `HH:MM` or `HH:MM:SS` (24-hour format).
   - `quantity` *(required)*: Shower count (`1–6`) or target water temperature (`37–71` °C).
   - `days` *(optional)*: List of days (`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`); required unless `is_once` is `true`.
-  - `is_once` *(optional)*: Set `true` for a one-time timer instead of a weekly schedule.
+  - `is_once` *(optional)*: Set `true` for a one-time schedule instead of repeating weekly.
   - `device_name` *(optional)*: Dolphin device identifier (optional when only one device is configured).
-- **`dolphin_boiler.edit_timer`**: Update an existing timer.
-  - `timer_id` *(required)*: Identifier of the timer to update.
-  - `time`, `quantity`, `days`, `is_once`, `device_name`: Same fields as `set_timer`.
-- **`dolphin_boiler.delete_timer`**: Delete an existing timer.
-  - `timer_id` *(required)*: Identifier of the timer to delete.
+- **`dolphin_boiler.edit_schedule`**: Update an existing schedule.
+  - `schedule_id` *(required)*: Identifier of the schedule to update.
+  - `time`, `quantity`, `days`, `is_once`, `device_name`: Same fields as `set_schedule`.
+- **`dolphin_boiler.delete_schedule`**: Delete an existing schedule.
+  - `schedule_id` *(required)*: Identifier of the schedule to delete.
   - `device_name` *(optional)*: Dolphin device identifier (optional when only one device is configured).

@@ -22,14 +22,16 @@ from .const import (
     ATTR_IS_ONCE,
     ATTR_LABEL,
     ATTR_QUANTITY,
+    ATTR_SCHEDULE_ID,
     ATTR_TIME,
-    ATTR_TIMER_ID,
     DOMAIN,
     DROP_SWITCH_COUNT,
+    LEGACY_TIMER_UNIQUE_ID_MARKER,
     MANUFACTURER,
-    TIMER_UNIQUE_ID_MARKER,
+    SCHEDULE_UNIQUE_ID_MARKER,
 )
 from .coordinator import UpdateCoordinator
+from .timer_form import format_schedule_target, format_timer_time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,9 +80,10 @@ def _prune_stale_timer_entities(
         return
 
     synced_prefixes = tuple(
-        f"{Platform.SWITCH}.{dev.lower()}{TIMER_UNIQUE_ID_MARKER}"
+        f"{Platform.SWITCH}.{dev.lower()}{marker}"
         for dev in coordinator.data
         if dev in coordinator.timers_synced
+        for marker in (SCHEDULE_UNIQUE_ID_MARKER, LEGACY_TIMER_UNIQUE_ID_MARKER)
     )
     if not synced_prefixes:
         return
@@ -457,11 +460,11 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         self._device = device
         self._timer_id = timer_id
         self._attr_unique_id = (
-            f"{Platform.SWITCH}.{device.lower()}{TIMER_UNIQUE_ID_MARKER}{timer_id}"
+            f"{Platform.SWITCH}.{device.lower()}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
         )
         self.entity_id = async_generate_entity_id(
             ENTITY_ID_FORMAT,
-            f"{device}{TIMER_UNIQUE_ID_MARKER}{timer_id}",
+            f"{device}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}",
             hass=hass,
         )
         self._attr_device_info = DeviceInfo(
@@ -479,16 +482,22 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
 
     @property
     def name(self) -> str:
-        """Return the name of the timer switch."""
-        if timer := self._timer:
-            if timer.label:
-                return f"Timer {timer.label}"
-            if timer.time:
-                parts = timer.time.split(":")
-                if len(parts) >= 2:
-                    return f"Timer {parts[0]}:{parts[1]}"
-                return f"Timer {timer.time}"
-        return f"Timer {self._timer_id}"
+        """Return the name of the schedule switch."""
+        if (timer := self._timer) is None:
+            return self._timer_id
+        device_data = (
+            self.coordinator.data.get(self._device)
+            if self.coordinator.data
+            else None
+        )
+        time_label = format_timer_time(timer.time) if timer.time else ""
+        shower_temps = (
+            device_data.showerTemperature if device_data is not None else None
+        )
+        target_label = format_schedule_target(timer.quantity, shower_temps) or ""
+        if time_label and target_label:
+            return f"{time_label} - {target_label}"
+        return time_label or target_label or self._timer_id
 
     @property
     def available(self) -> bool:
@@ -510,7 +519,7 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         if (timer := self._timer) is None:
             return {}
         return {
-            ATTR_TIMER_ID: timer.id,
+            ATTR_SCHEDULE_ID: timer.id,
             ATTR_TIME: timer.time,
             ATTR_DAYS: list(timer.days),
             ATTR_IS_ONCE: timer.is_once,
@@ -531,7 +540,7 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         if not succeeded:
             action = "enable" if active else "disable"
             raise HomeAssistantError(
-                f"Failed to {action} timer '{self._timer_id}'"
+                f"Failed to {action} schedule '{self._timer_id}'"
             )
         if (timer := self._timer) is not None:
             timer.is_active = active

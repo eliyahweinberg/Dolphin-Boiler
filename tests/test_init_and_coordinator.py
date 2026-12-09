@@ -35,7 +35,11 @@ from custom_components.dolphin_boiler.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
-    TIMER_UNIQUE_ID_MARKER,
+    LEGACY_TIMER_UNIQUE_ID_MARKER,
+    SCHEDULE_UNIQUE_ID_MARKER,
+    SERVICE_DELETE_SCHEDULE,
+    SERVICE_EDIT_SCHEDULE,
+    SERVICE_SET_SCHEDULE,
     UPDATE_INTERVAL,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
@@ -145,6 +149,12 @@ class TestSetupAndUnloadLifecycle:
         assert API_ENDPOINTS["get_devices"] in paths
         assert API_ENDPOINTS["get_main_screen_data"] in paths
         assert API_ENDPOINTS["is_energy_meter"] in paths
+        for svc in (
+            SERVICE_SET_SCHEDULE,
+            SERVICE_EDIT_SCHEDULE,
+            SERVICE_DELETE_SCHEDULE,
+        ):
+            assert hass.services.has_service(DOMAIN, svc)
 
         # Unload cleans up hass.data without closing HA's shared ClientSession
         assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
@@ -153,6 +163,12 @@ class TestSetupAndUnloadLifecycle:
         assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
         assert not shared_session.closed
         assert DOMAIN not in hass.data
+        for svc in (
+            SERVICE_SET_SCHEDULE,
+            SERVICE_EDIT_SCHEDULE,
+            SERVICE_DELETE_SCHEDULE,
+        ):
+            assert not hass.services.has_service(DOMAIN, svc)
 
     @pytest.mark.parametrize(
         "override",
@@ -324,16 +340,28 @@ class TestSetupAndUnloadLifecycle:
             entry_two.entry_id,
         }
 
-        # Unload first entry — domain dict must remain for entry_two
+        # Unload first entry — domain dict and services must remain for entry_two
         assert await hass.config_entries.async_unload(entry_one.entry_id)
         await hass.async_block_till_done()
         assert DOMAIN in hass.data
         assert list(hass.data[DOMAIN].keys()) == [entry_two.entry_id]
+        for svc in (
+            SERVICE_SET_SCHEDULE,
+            SERVICE_EDIT_SCHEDULE,
+            SERVICE_DELETE_SCHEDULE,
+        ):
+            assert hass.services.has_service(DOMAIN, svc)
 
-        # Unload second entry — domain key is removed completely
+        # Unload second entry — domain key and services are removed completely
         assert await hass.config_entries.async_unload(entry_two.entry_id)
         await hass.async_block_till_done()
         assert DOMAIN not in hass.data
+        for svc in (
+            SERVICE_SET_SCHEDULE,
+            SERVICE_EDIT_SCHEDULE,
+            SERVICE_DELETE_SCHEDULE,
+        ):
+            assert not hass.services.has_service(DOMAIN, svc)
 
     async def test_unload_entry_returns_false_when_platforms_fail_unload(
         self,
@@ -371,19 +399,33 @@ class TestSetupAndUnloadLifecycle:
         other_entry.add_to_hass(hass)
 
         ent_reg = er.async_get(hass)
-        stale_timer = ent_reg.async_get_or_create(
+        stale_schedule = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
-            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
             config_entry=mock_config_entry,
-            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_101",
+            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_schedule_101",
         )
-        other_entry_timer = ent_reg.async_get_or_create(
+        stale_legacy_timer = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
-            f"{Platform.SWITCH}.dolphin_002{TIMER_UNIQUE_ID_MARKER}201",
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{LEGACY_TIMER_UNIQUE_ID_MARKER}102",
+            config_entry=mock_config_entry,
+            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_102",
+        )
+        other_entry_schedule = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dolphin_002{SCHEDULE_UNIQUE_ID_MARKER}201",
             config_entry=other_entry,
-            suggested_object_id="dolphin_002_timer_201",
+            suggested_object_id="dolphin_002_schedule_201",
+        )
+        other_entry_legacy_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dolphin_002{LEGACY_TIMER_UNIQUE_ID_MARKER}202",
+            config_entry=other_entry,
+            suggested_object_id="dolphin_002_timer_202",
         )
         preserved_switches = {
             suffix: ent_reg.async_get_or_create(
@@ -412,8 +454,10 @@ class TestSetupAndUnloadLifecycle:
         assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
         assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
 
-        assert ent_reg.async_get(stale_timer.entity_id) is None
-        assert ent_reg.async_get(other_entry_timer.entity_id) is not None
+        assert ent_reg.async_get(stale_schedule.entity_id) is None
+        assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
+        assert ent_reg.async_get(other_entry_schedule.entity_id) is not None
+        assert ent_reg.async_get(other_entry_legacy_timer.entity_id) is not None
         for suffix, original_entry in preserved_switches.items():
             current_entry = ent_reg.async_get(original_entry.entity_id)
             assert current_entry is not None, f"Missing preserved switch {suffix}"
@@ -441,9 +485,9 @@ class TestSetupAndUnloadLifecycle:
         existing_timer = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
-            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
             config_entry=entry,
-            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_101",
+            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_schedule_101",
         )
 
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
@@ -511,12 +555,12 @@ class TestSetupAndUnloadLifecycle:
         hass: HomeAssistant,
         empty_devices: bool,
     ) -> None:
-        device_name = "MY_TIMER_BOILER"
+        device_name = "MY_TIMER_SCHEDULE_BOILER"
         cloud = FakeDolphinCloud(
             devices=(
                 []
                 if empty_devices
-                else [{"deviceName": device_name, "nickname": "Timer Boiler"}]
+                else [{"deviceName": device_name, "nickname": "Schedule Boiler"}]
             )
         )
         entry = MockConfigEntry(
@@ -530,12 +574,19 @@ class TestSetupAndUnloadLifecycle:
         entry.add_to_hass(hass)
 
         ent_reg = er.async_get(hass)
-        stale_timer = ent_reg.async_get_or_create(
+        stale_schedule = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
-            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            f"{Platform.SWITCH}.{device_name.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
             config_entry=entry,
-            suggested_object_id=f"{device_name.lower()}_timer_101",
+            suggested_object_id=f"{device_name.lower()}_schedule_101",
+        )
+        stale_legacy_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}{LEGACY_TIMER_UNIQUE_ID_MARKER}102",
+            config_entry=entry,
+            suggested_object_id=f"{device_name.lower()}_timer_102",
         )
         preserved_switches = {
             suffix: ent_reg.async_get_or_create(
@@ -552,7 +603,8 @@ class TestSetupAndUnloadLifecycle:
             assert await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()
 
-        assert ent_reg.async_get(stale_timer.entity_id) is None
+        assert ent_reg.async_get(stale_schedule.entity_id) is None
+        assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
         for suffix, original_entry in preserved_switches.items():
             current_entry = ent_reg.async_get(original_entry.entity_id)
             assert current_entry is not None, f"Missing preserved switch {suffix}"
@@ -648,16 +700,25 @@ class TestSetupAndUnloadLifecycle:
             assert "101" in reloaded_coordinator.data[DEVICE_ID_PRIMARY].timers
 
             ent_reg = er.async_get(hass)
-            stale_timer_unique_id = (
-                f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
-                f"{TIMER_UNIQUE_ID_MARKER}101"
-            )
-            stale_timer = ent_reg.async_get_or_create(
+            stale_schedule = ent_reg.async_get_or_create(
                 Platform.SWITCH,
                 DOMAIN,
-                stale_timer_unique_id,
+                (
+                    f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+                    f"{SCHEDULE_UNIQUE_ID_MARKER}101"
+                ),
                 config_entry=init_integration,
-                suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_101",
+                suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_schedule_101",
+            )
+            stale_legacy_timer = ent_reg.async_get_or_create(
+                Platform.SWITCH,
+                DOMAIN,
+                (
+                    f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+                    f"{LEGACY_TIMER_UNIQUE_ID_MARKER}102"
+                ),
+                config_entry=init_integration,
+                suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_102",
             )
 
             hass.config_entries.async_update_entry(
@@ -671,7 +732,8 @@ class TestSetupAndUnloadLifecycle:
             ]
             assert disabled_coordinator.native_api is None
             assert disabled_coordinator.native_api_enabled is False
-            assert ent_reg.async_get(stale_timer.entity_id) is None
+            assert ent_reg.async_get(stale_schedule.entity_id) is None
+            assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
 
 
 class TestUpdateCoordinator:

@@ -18,8 +18,9 @@ from .const import (
     CONF_USERNAME,
     DOMAIN,
     DROP_SWITCH_COUNT,
+    LEGACY_TIMER_UNIQUE_ID_MARKER,
     PLATFORMS,
-    TIMER_UNIQUE_ID_MARKER,
+    SCHEDULE_UNIQUE_ID_MARKER,
 )
 from .coordinator import UpdateCoordinator
 from .services import async_register_services, async_unregister_services
@@ -37,9 +38,10 @@ def _is_timer_switch_unique_id(
     """Return True if a switch entity unique_id identifies a TimerSwitch."""
     if timer_prefixes:
         return unique_id.startswith(timer_prefixes)
-    return TIMER_UNIQUE_ID_MARKER in unique_id and not unique_id.endswith(
-        _NON_TIMER_SWITCH_SUFFIXES
-    )
+    return (
+        SCHEDULE_UNIQUE_ID_MARKER in unique_id
+        or LEGACY_TIMER_UNIQUE_ID_MARKER in unique_id
+    ) and not unique_id.endswith(_NON_TIMER_SWITCH_SUFFIXES)
 
 
 async def _async_create_dolphin_client(
@@ -84,8 +86,9 @@ def _remove_stale_timer_entities(
     """Remove orphaned TimerSwitch registry entries when native API is disabled."""
     ent_reg = er.async_get(hass)
     timer_prefixes = tuple(
-        f"{Platform.SWITCH}.{dev.lower()}{TIMER_UNIQUE_ID_MARKER}"
+        f"{Platform.SWITCH}.{dev.lower()}{marker}"
         for dev in (coordinator.data or ())
+        for marker in (SCHEDULE_UNIQUE_ID_MARKER, LEGACY_TIMER_UNIQUE_ID_MARKER)
     )
     for ent_entry in list(
         er.async_entries_for_config_entry(ent_reg, entry.entry_id)

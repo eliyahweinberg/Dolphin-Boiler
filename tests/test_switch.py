@@ -36,13 +36,14 @@ from custom_components.dolphin_boiler.const import (
     ATTR_IS_ONCE,
     ATTR_LABEL,
     ATTR_QUANTITY,
+    ATTR_SCHEDULE_ID,
     ATTR_TIME,
-    ATTR_TIMER_ID,
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
-    TIMER_UNIQUE_ID_MARKER,
+    LEGACY_TIMER_UNIQUE_ID_MARKER,
+    SCHEDULE_UNIQUE_ID_MARKER,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from custom_components.dolphin_boiler.switch import (
@@ -391,7 +392,7 @@ def _timer_payload(
 
 
 def _timer_entity_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
-    return f"switch.{device.lower()}{TIMER_UNIQUE_ID_MARKER}{timer_id}"
+    return f"switch.{device.lower()}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
 
 
 async def _setup_native_entry(
@@ -428,7 +429,8 @@ async def test_timer_switch_not_created_when_native_api_disabled(
     timer_entries = [
         e
         for e in er.async_entries_for_config_entry(ent_reg, init_integration.entry_id)
-        if TIMER_UNIQUE_ID_MARKER in e.unique_id
+        if SCHEDULE_UNIQUE_ID_MARKER in e.unique_id
+        or LEGACY_TIMER_UNIQUE_ID_MARKER in e.unique_id
     ]
     assert timer_entries == []
 
@@ -485,7 +487,7 @@ async def test_timer_switch_registration_attributes_and_toggling(
         assert reg2 is not None
         expected_uid = (
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
-            f"{TIMER_UNIQUE_ID_MARKER}101"
+            f"{SCHEDULE_UNIQUE_ID_MARKER}101"
         )
         assert reg1.unique_id == expected_uid
         assert reg1.device_id is not None
@@ -500,15 +502,18 @@ async def test_timer_switch_registration_attributes_and_toggling(
         assert state1.state == STATE_ON
         assert state2.state == STATE_OFF
         assert state1.attributes["icon"] == "mdi:timer-outline"
+        assert state2.attributes["icon"] == "mdi:timer-outline"
+        assert "Timer" not in state1.attributes["friendly_name"]
+        assert "Timer" not in state2.attributes["friendly_name"]
         assert state1.attributes["friendly_name"] in {
-            "Timer Morning",
-            f"{DEVICE_NICKNAME_PRIMARY} Timer Morning",
+            "07:30 - 45°C",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 45°C",
         }
         assert state2.attributes["friendly_name"] in {
-            "Timer 19:45",
-            f"{DEVICE_NICKNAME_PRIMARY} Timer 19:45",
+            "19:45 - 60°C",
+            f"{DEVICE_NICKNAME_PRIMARY} 19:45 - 60°C",
         }
-        assert state1.attributes[ATTR_TIMER_ID] == "101"
+        assert state1.attributes[ATTR_SCHEDULE_ID] == "101"
         assert state1.attributes[ATTR_TIME] == "07:30:00"
         assert state1.attributes[ATTR_DAYS] == ["Sun", "Tue"]
         assert state1.attributes[ATTR_IS_ONCE] is False
@@ -519,7 +524,9 @@ async def test_timer_switch_registration_attributes_and_toggling(
 
         # Failed disableTimer raises HomeAssistantError and keeps state ON.
         fake_dolphin_cloud.set_error(ENDPOINT_DISABLE_TIMER, (500, HTML_ERROR_BODY))
-        with pytest.raises(HomeAssistantError, match="Failed to disable timer '101'"):
+        with pytest.raises(
+            HomeAssistantError, match="Failed to disable schedule '101'"
+        ):
             await hass.services.async_call(
                 SWITCH_DOMAIN,
                 SERVICE_TURN_OFF,
@@ -562,7 +569,7 @@ async def test_timer_switch_registration_attributes_and_toggling(
 
         # Failed enableTimer raises HomeAssistantError and leaves state OFF.
         fake_dolphin_cloud.set_error(ENDPOINT_ENABLE_TIMER, (500, HTML_ERROR_BODY))
-        with pytest.raises(HomeAssistantError, match="Failed to enable timer '102'"):
+        with pytest.raises(HomeAssistantError, match="Failed to enable schedule '102'"):
             await hass.services.async_call(
                 SWITCH_DOMAIN,
                 SERVICE_TURN_ON,
@@ -695,6 +702,78 @@ async def test_timer_switch_dynamic_add_and_remove(
         await hass.async_block_till_done()
 
 
+async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """TimerSwitch.name formats target, ignores label, and tracks showerTemperature."""
+    # DEFAULT_SHOWER_TEMPERATURES = (38, 44, 50, 56, 62, 68)
+    initial_timers = [
+        _timer_payload("101", time="07:30:00", quantity="55", label="Morning"),
+        _timer_payload("102", time="07:30:00", quantity="1", label="Single"),
+        _timer_payload("103", time="07:30:00", quantity="3", label="Direct3"),
+        _timer_payload("104", time="07:30:00", quantity="38", label="Preset1"),
+        _timer_payload("105", time="07:30:00", quantity="50", label="Preset3"),
+        _timer_payload("106", time="07:30:00", quantity="52", label="Custom52"),
+        _timer_payload("107", time="", quantity="55", label="NoTime"),
+    ]
+    entry = await _setup_native_entry(hass, fake_dolphin_cloud, initial_timers)
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+
+        expected_names = {
+            "101": "07:30 - 55°C",
+            "102": "07:30 - 1 Shower",
+            "103": "07:30 - 3 Showers",
+            "104": "07:30 - 1 Shower",
+            "105": "07:30 - 3 Showers",
+            "106": "07:30 - 52°C",
+            "107": "55°C",
+        }
+        for timer_id, expected_name in expected_names.items():
+            state = hass.states.get(_timer_entity_id(timer_id))
+            assert state is not None
+            assert state.attributes["icon"] == "mdi:timer-outline"
+            friendly_name = state.attributes["friendly_name"]
+            assert "Timer" not in friendly_name
+            assert friendly_name in {
+                expected_name,
+                f"{DEVICE_NICKNAME_PRIMARY} {expected_name}",
+            }
+
+        # Update device.showerTemperature via coordinator refresh:
+        # 50 is no longer a preset (becomes 50°C), 52 becomes 3 Showers.
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_PRIMARY,
+            showerTemperature=[
+                {"temp": 40},
+                {"temp": 46},
+                {"temp": 52},
+                {"temp": 58},
+                {"temp": 64},
+                {"temp": 70},
+            ],
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        state_105 = hass.states.get(_timer_entity_id("105"))
+        state_106 = hass.states.get(_timer_entity_id("106"))
+        assert state_105 is not None
+        assert state_106 is not None
+        assert state_105.attributes["friendly_name"] in {
+            "07:30 - 50°C",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 50°C",
+        }
+        assert state_106.attributes["friendly_name"] in {
+            "07:30 - 3 Showers",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 3 Showers",
+        }
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
 async def test_timer_switch_missing_timer_and_native_disabled_guards(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
@@ -714,32 +793,49 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
         )
         monkeypatch.setattr(timer_switch, "async_write_ha_state", lambda: None)
 
-        assert timer_switch.name == "Timer 999"
+        assert timer_switch.name == "999"
         assert timer_switch.available is False
         assert timer_switch.is_on is False
         assert timer_switch.extra_state_attributes == {}
 
-        # Empty label and empty time falls back to Timer <id>.
+        # Empty time and missing quantity falls back to timer_id.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
-            id="999", is_active=True, time="", days=[], quantity=30, label=""
+            id="999", is_active=True, time="", days=[], quantity=None, label="Ignored"
         )
-        assert timer_switch.name == "Timer 999"
+        assert timer_switch.name == "999"
         assert timer_switch.available is True
         assert timer_switch.is_on is True
 
-        # Empty label with 1-digit hour formats cleanly without trailing colon.
+        # Missing quantity with valid time formats time only.
+        coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+            id="999",
+            is_active=True,
+            time="07:30:00",
+            days=[],
+            quantity=None,
+            label="Morning",
+        )
+        assert timer_switch.name == "07:30"
+
+        # Missing time with quantity formats target only.
+        coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+            id="999", is_active=True, time="", days=[], quantity=30, label="Timer"
+        )
+        assert timer_switch.name == "30°C"
+
+        # 1-digit hour formats cleanly alongside target.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7:30:00", days=[], quantity=30, label=""
         )
-        assert timer_switch.name == "Timer 7:30"
+        assert timer_switch.name == "07:30 - 30°C"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7:30", days=[], quantity=30, label=""
         )
-        assert timer_switch.name == "Timer 7:30"
+        assert timer_switch.name == "07:30 - 30°C"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
-            id="999", is_active=True, time="7", days=[], quantity=30, label=""
+            id="999", is_active=True, time="7", days=[], quantity=2, label="Timer"
         )
-        assert timer_switch.name == "Timer 7"
+        assert timer_switch.name == "7 - 2 Showers"
 
         # Native API disabled -> unavailable and turn_on/off return early.
         coordinator.native_api = None
@@ -772,19 +868,26 @@ async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
         )
         synced_entry.add_to_hass(hass)
         ent_reg = er.async_get(hass)
-        orphan_timer = ent_reg.async_get_or_create(
+        orphan_schedule = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
-            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}101",
+            f"{Platform.SWITCH}.{device_name.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
             config_entry=synced_entry,
-            suggested_object_id=f"{device_name.lower()}_timer_101",
+            suggested_object_id=f"{device_name.lower()}_schedule_101",
         )
-        kept_timer = ent_reg.async_get_or_create(
+        legacy_timer_orphan = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
-            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}102",
+            f"{Platform.SWITCH}.{device_name.lower()}{LEGACY_TIMER_UNIQUE_ID_MARKER}102",
             config_entry=synced_entry,
             suggested_object_id=f"{device_name.lower()}_timer_102",
+        )
+        kept_schedule = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}{SCHEDULE_UNIQUE_ID_MARKER}102",
+            config_entry=synced_entry,
+            suggested_object_id=f"{device_name.lower()}_schedule_102",
         )
         kept_shabbat = ent_reg.async_get_or_create(
             Platform.SWITCH,
@@ -814,8 +917,9 @@ async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
         try:
             coordinator: UpdateCoordinator = hass.data[DOMAIN][synced_entry.entry_id]
             assert device_name in coordinator.timers_synced
-            assert ent_reg.async_get(orphan_timer.entity_id) is None
-            assert ent_reg.async_get(kept_timer.entity_id) is not None
+            assert ent_reg.async_get(orphan_schedule.entity_id) is None
+            assert ent_reg.async_get(legacy_timer_orphan.entity_id) is None
+            assert ent_reg.async_get(kept_schedule.entity_id) is not None
             assert ent_reg.async_get(kept_shabbat.entity_id) is not None
             assert ent_reg.async_get(kept_drop.entity_id) is not None
         finally:
@@ -832,12 +936,19 @@ async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
             entry_id="dolphin_startup_orphan_unsynced",
         )
         unsynced_entry.add_to_hass(hass)
-        preserved_timer = ent_reg.async_get_or_create(
+        preserved_schedule = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
-            f"{Platform.SWITCH}.{device_name.lower()}{TIMER_UNIQUE_ID_MARKER}201",
+            f"{Platform.SWITCH}.{device_name.lower()}{SCHEDULE_UNIQUE_ID_MARKER}201",
             config_entry=unsynced_entry,
-            suggested_object_id=f"{device_name.lower()}_timer_201",
+            suggested_object_id=f"{device_name.lower()}_schedule_201",
+        )
+        preserved_legacy_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{device_name.lower()}{LEGACY_TIMER_UNIQUE_ID_MARKER}202",
+            config_entry=unsynced_entry,
+            suggested_object_id=f"{device_name.lower()}_timer_202",
         )
         cloud.set_error(ENDPOINT_GET_TIMERS, (500, HTML_ERROR_BODY))
 
@@ -848,7 +959,8 @@ async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
                 unsynced_entry.entry_id
             ]
             assert device_name not in unsynced_coord.timers_synced
-            assert ent_reg.async_get(preserved_timer.entity_id) is not None
+            assert ent_reg.async_get(preserved_schedule.entity_id) is not None
+            assert ent_reg.async_get(preserved_legacy_timer.entity_id) is not None
         finally:
             await hass.config_entries.async_unload(unsynced_entry.entry_id)
             await hass.async_block_till_done()
@@ -887,7 +999,7 @@ async def test_sync_timer_entities_skips_async_remove_when_hass_is_none(
         def _fake_get_entity_id(
             domain: str, platform: str, unique_id: str
         ) -> str | None:
-            if unique_id.endswith(f"{TIMER_UNIQUE_ID_MARKER}102"):
+            if unique_id.endswith(f"{SCHEDULE_UNIQUE_ID_MARKER}102"):
                 return None
             return orig_async_get_entity_id(domain, platform, unique_id)
 

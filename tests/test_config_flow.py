@@ -30,8 +30,8 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DEVICE_NAME,
     ATTR_IS_ONCE,
     ATTR_QUANTITY,
+    ATTR_SCHEDULE_ID,
     ATTR_TIME,
-    ATTR_TIMER_ID,
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
@@ -632,6 +632,7 @@ def _setup_loaded_entry(
     native_enabled: bool = True,
     with_native_api: bool = True,
     devices: dict[str, tuple[str, dict[str, Timer]]] | None = None,
+    shower_temperatures: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[MockConfigEntry, UpdateCoordinator, AsyncMock | None]:
     """Create a MockConfigEntry and register a loaded UpdateCoordinator in hass.data."""
     entry = MockConfigEntry(
@@ -671,6 +672,8 @@ def _setup_loaded_entry(
     for dev_id, (_, timers) in device_specs.items():
         dev = Device()
         dev.timers = dict(timers)
+        if shower_temperatures and dev_id in shower_temperatures:
+            dev.showerTemperature = shower_temperatures[dev_id]
         coordinator.data[dev_id] = dev
     coordinator.async_refresh = AsyncMock()  # type: ignore[method-assign]
 
@@ -679,11 +682,11 @@ def _setup_loaded_entry(
 
 
 def _timer_select_options(schema: vol.Schema) -> list[dict[str, str]]:
-    """Extract SelectSelector options for ATTR_TIMER_ID from a schema."""
+    """Extract SelectSelector options for ATTR_SCHEDULE_ID from a schema."""
     for key, validator in schema.schema.items():
-        if key.schema == ATTR_TIMER_ID:
+        if key.schema == ATTR_SCHEDULE_ID:
             return list(validator.config["options"])
-    raise AssertionError(f"{ATTR_TIMER_ID} not found in schema")
+    raise AssertionError(f"{ATTR_SCHEDULE_ID} not found in schema")
 
 
 class TestOptionsFlowMenuAndTimers:
@@ -698,7 +701,7 @@ class TestOptionsFlowMenuAndTimers:
 
         assert result["type"] is FlowResultType.MENU
         assert result["step_id"] == "init"
-        assert result["menu_options"] == ["settings", "add_timer"]
+        assert result["menu_options"] == ["settings", "add_schedule"]
 
     async def test_menu_with_timers_includes_edit_and_delete(
         self, hass: HomeAssistant
@@ -722,9 +725,9 @@ class TestOptionsFlowMenuAndTimers:
         assert result["step_id"] == "init"
         assert result["menu_options"] == [
             "settings",
-            "add_timer",
-            "edit_timer",
-            "delete_timer",
+            "add_schedule",
+            "edit_schedule",
+            "delete_schedule",
         ]
 
     @pytest.mark.parametrize(
@@ -788,11 +791,11 @@ class TestOptionsFlowMenuAndTimers:
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         add_form = await hass.config_entries.options.async_configure(
             menu_result["flow_id"],
-            user_input={"next_step_id": "add_timer"},
+            user_input={"next_step_id": "add_schedule"},
         )
 
         assert add_form["type"] is FlowResultType.FORM
-        assert add_form["step_id"] == "add_timer"
+        assert add_form["step_id"] == "add_schedule"
         schema = add_form["data_schema"]
         assert schema is not None
         defaults = _schema_defaults(schema)
@@ -815,7 +818,7 @@ class TestOptionsFlowMenuAndTimers:
         )
 
         assert result["type"] is FlowResultType.ABORT
-        assert result["reason"] == "timer_added"
+        assert result["reason"] == "schedule_added"
         native_api.set_timer.assert_awaited_once_with(
             "DEV_001", "06:30:00", ["Sun", "Tue"], False, 60
         )
@@ -836,7 +839,7 @@ class TestOptionsFlowMenuAndTimers:
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         add_form = await hass.config_entries.options.async_configure(
             menu_result["flow_id"],
-            user_input={"next_step_id": "add_timer"},
+            user_input={"next_step_id": "add_schedule"},
         )
 
         schema = add_form["data_schema"]
@@ -855,7 +858,7 @@ class TestOptionsFlowMenuAndTimers:
         )
 
         assert result["type"] is FlowResultType.ABORT
-        assert result["reason"] == "timer_added"
+        assert result["reason"] == "schedule_added"
         native_api.set_timer.assert_awaited_once_with(
             "DEV_002", "20:15:00", [], True, 2
         )
@@ -905,7 +908,7 @@ class TestOptionsFlowMenuAndTimers:
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         add_form = await hass.config_entries.options.async_configure(
             menu_result["flow_id"],
-            user_input={"next_step_id": "add_timer"},
+            user_input={"next_step_id": "add_schedule"},
         )
         result = await hass.config_entries.options.async_configure(
             add_form["flow_id"],
@@ -913,7 +916,7 @@ class TestOptionsFlowMenuAndTimers:
         )
 
         assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "add_timer"
+        assert result["step_id"] == "add_schedule"
         assert result["errors"] == {"base": expected_error}
         native_api.set_timer.assert_not_awaited()
         coordinator.async_refresh.assert_not_awaited()
@@ -928,7 +931,7 @@ class TestOptionsFlowMenuAndTimers:
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         add_form = await hass.config_entries.options.async_configure(
             menu_result["flow_id"],
-            user_input={"next_step_id": "add_timer"},
+            user_input={"next_step_id": "add_schedule"},
         )
         failed = await hass.config_entries.options.async_configure(
             add_form["flow_id"],
@@ -941,8 +944,8 @@ class TestOptionsFlowMenuAndTimers:
         )
 
         assert failed["type"] is FlowResultType.FORM
-        assert failed["step_id"] == "add_timer"
-        assert failed["errors"] == {"base": "timer_action_failed"}
+        assert failed["step_id"] == "add_schedule"
+        assert failed["errors"] == {"base": "schedule_action_failed"}
         failed_schema = failed["data_schema"]
         assert failed_schema is not None
         assert _schema_defaults(failed_schema) == {
@@ -965,7 +968,7 @@ class TestOptionsFlowMenuAndTimers:
         )
 
         assert recovered["type"] is FlowResultType.ABORT
-        assert recovered["reason"] == "timer_added"
+        assert recovered["reason"] == "schedule_added"
         coordinator.async_refresh.assert_awaited_once()
 
     async def test_edit_timer_prefills_normalizes_and_updates(
@@ -999,11 +1002,11 @@ class TestOptionsFlowMenuAndTimers:
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         select_form = await hass.config_entries.options.async_configure(
             menu_result["flow_id"],
-            user_input={"next_step_id": "edit_timer"},
+            user_input={"next_step_id": "edit_schedule"},
         )
 
         assert select_form["type"] is FlowResultType.FORM
-        assert select_form["step_id"] == "edit_timer"
+        assert select_form["step_id"] == "edit_schedule"
         select_schema = select_form["data_schema"]
         assert select_schema is not None
         options = _timer_select_options(select_schema)
@@ -1014,15 +1017,15 @@ class TestOptionsFlowMenuAndTimers:
         assert "58°C" in options[0]["label"]
         assert "Guest Boiler (DD:EE:FF):" in options[1]["label"]
         assert "Once" in options[1]["label"]
-        assert "2 showers" in options[1]["label"]
+        assert "2 Showers" in options[1]["label"]
 
         details_form = await hass.config_entries.options.async_configure(
             select_form["flow_id"],
-            user_input={ATTR_TIMER_ID: options[0]["value"]},
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
         )
 
         assert details_form["type"] is FlowResultType.FORM
-        assert details_form["step_id"] == "edit_timer_details"
+        assert details_form["step_id"] == "edit_schedule_details"
         details_schema = details_form["data_schema"]
         assert details_schema is not None
         assert _schema_defaults(details_schema) == {
@@ -1032,7 +1035,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_QUANTITY: 58,
         }
 
-        # Validation error on edit_timer_details
+        # Validation error on edit_schedule_details
         invalid_edit = await hass.config_entries.options.async_configure(
             details_form["flow_id"],
             user_input={
@@ -1043,10 +1046,10 @@ class TestOptionsFlowMenuAndTimers:
             },
         )
         assert invalid_edit["type"] is FlowResultType.FORM
-        assert invalid_edit["step_id"] == "edit_timer_details"
+        assert invalid_edit["step_id"] == "edit_schedule_details"
         assert invalid_edit["errors"] == {"base": "days_required"}
 
-        # API failure on edit_timer_details preserves input
+        # API failure on edit_schedule_details preserves input
         native_api.edit_timer.return_value = False
         failed_edit = await hass.config_entries.options.async_configure(
             invalid_edit["flow_id"],
@@ -1058,8 +1061,8 @@ class TestOptionsFlowMenuAndTimers:
             },
         )
         assert failed_edit["type"] is FlowResultType.FORM
-        assert failed_edit["step_id"] == "edit_timer_details"
-        assert failed_edit["errors"] == {"base": "timer_action_failed"}
+        assert failed_edit["step_id"] == "edit_schedule_details"
+        assert failed_edit["errors"] == {"base": "schedule_action_failed"}
         failed_schema = failed_edit["data_schema"]
         assert failed_schema is not None
         assert _schema_defaults(failed_schema) == {
@@ -1082,7 +1085,7 @@ class TestOptionsFlowMenuAndTimers:
         )
 
         assert updated["type"] is FlowResultType.ABORT
-        assert updated["reason"] == "timer_updated"
+        assert updated["reason"] == "schedule_updated"
         native_api.edit_timer.assert_awaited_with(
             "t1", "AA:BB:CC", "09:15:00", ["Mon"], False, 62
         )
@@ -1106,7 +1109,7 @@ class TestOptionsFlowMenuAndTimers:
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         select_form = await hass.config_entries.options.async_configure(
             menu_result["flow_id"],
-            user_input={"next_step_id": "edit_timer"},
+            user_input={"next_step_id": "edit_schedule"},
         )
         select_schema = select_form["data_schema"]
         assert select_schema is not None
@@ -1114,11 +1117,11 @@ class TestOptionsFlowMenuAndTimers:
 
         details_form = await hass.config_entries.options.async_configure(
             select_form["flow_id"],
-            user_input={ATTR_TIMER_ID: timer_key},
+            user_input={ATTR_SCHEDULE_ID: timer_key},
         )
-        assert details_form["step_id"] == "edit_timer_details"
+        assert details_form["step_id"] == "edit_schedule_details"
 
-        # Simulate timer deleted externally before submit
+        # Simulate schedule deleted externally before submit
         coordinator.data["DEV_001"].timers.clear()
 
         result = await hass.config_entries.options.async_configure(
@@ -1132,7 +1135,7 @@ class TestOptionsFlowMenuAndTimers:
         )
 
         assert result["type"] is FlowResultType.ABORT
-        assert result["reason"] == "timer_not_found"
+        assert result["reason"] == "schedule_not_found"
 
     async def test_delete_timer_failure_recovery_and_success(
         self, hass: HomeAssistant
@@ -1153,36 +1156,93 @@ class TestOptionsFlowMenuAndTimers:
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         delete_form = await hass.config_entries.options.async_configure(
             menu_result["flow_id"],
-            user_input={"next_step_id": "delete_timer"},
+            user_input={"next_step_id": "delete_schedule"},
         )
         assert delete_form["type"] is FlowResultType.FORM
-        assert delete_form["step_id"] == "delete_timer"
+        assert delete_form["step_id"] == "delete_schedule"
         delete_schema = delete_form["data_schema"]
         assert delete_schema is not None
         options = _timer_select_options(delete_schema)
-        assert "1 shower" in options[0]["label"]
+        assert "1 Shower" in options[0]["label"]
         assert "Main Boiler:" not in options[0]["label"]
         timer_key = options[0]["value"]
 
         native_api.delete_timer.return_value = False
         failed = await hass.config_entries.options.async_configure(
             delete_form["flow_id"],
-            user_input={ATTR_TIMER_ID: timer_key},
+            user_input={ATTR_SCHEDULE_ID: timer_key},
         )
         assert failed["type"] is FlowResultType.FORM
-        assert failed["step_id"] == "delete_timer"
-        assert failed["errors"] == {"base": "timer_action_failed"}
+        assert failed["step_id"] == "delete_schedule"
+        assert failed["errors"] == {"base": "schedule_action_failed"}
         coordinator.async_refresh.assert_not_awaited()
 
         native_api.delete_timer.return_value = True
         deleted = await hass.config_entries.options.async_configure(
             failed["flow_id"],
-            user_input={ATTR_TIMER_ID: timer_key},
+            user_input={ATTR_SCHEDULE_ID: timer_key},
         )
         assert deleted["type"] is FlowResultType.ABORT
-        assert deleted["reason"] == "timer_deleted"
+        assert deleted["reason"] == "schedule_deleted"
         native_api.delete_timer.assert_awaited_with("t99")
         coordinator.async_refresh.assert_awaited_once()
+
+    async def test_schedule_select_labels_match_configured_shower_temperatures(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Dropdown labels format matching showerTemperature as N Showers."""
+        timers = {
+            "t1": Timer(
+                id="t1",
+                is_active=True,
+                time="07:00:00",
+                days=["Sun"],
+                quantity=38,
+            ),
+            "t2": Timer(
+                id="t2",
+                is_active=True,
+                time="08:00:00",
+                days=["Mon"],
+                quantity=50,
+            ),
+            "t3": Timer(
+                id="t3",
+                is_active=True,
+                time="09:00:00",
+                days=[],
+                quantity=55,
+            ),
+        }
+        shower_temps = [
+            {"temp": 38},
+            {"temp": 44},
+            {"temp": 50},
+            {"temp": 56},
+            {"temp": 62},
+            {"temp": 68},
+        ]
+        entry, _, _ = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", timers)},
+            shower_temperatures={"DEV_001": shower_temps},
+        )
+
+        for step_id in ("edit_schedule", "delete_schedule"):
+            menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+            form = await hass.config_entries.options.async_configure(
+                menu_result["flow_id"],
+                user_input={"next_step_id": step_id},
+            )
+            assert form["step_id"] == step_id
+            schema = form["data_schema"]
+            assert schema is not None
+            labels = [opt["label"] for opt in _timer_select_options(schema)]
+            assert labels == [
+                "07:00 — Sun — 1 Shower",
+                "08:00 — Mon — 3 Showers",
+                "09:00 — Once — 55°C",
+            ]
 
     async def test_timer_steps_abort_when_unavailable_or_empty(
         self, hass: HomeAssistant
@@ -1195,22 +1255,22 @@ class TestOptionsFlowMenuAndTimers:
         with patch.object(
             DolphinOptionsFlow, "config_entry", new=entry, create=True
         ):
-            edit_empty = await flow.async_step_edit_timer()
+            edit_empty = await flow.async_step_edit_schedule()
             assert edit_empty["type"] is FlowResultType.ABORT
-            assert edit_empty["reason"] == "no_timers"
+            assert edit_empty["reason"] == "no_schedules"
 
-            delete_empty = await flow.async_step_delete_timer()
+            delete_empty = await flow.async_step_delete_schedule()
             assert delete_empty["type"] is FlowResultType.ABORT
-            assert delete_empty["reason"] == "no_timers"
+            assert delete_empty["reason"] == "no_schedules"
 
             coordinator.native_api = None
-            add_unavail = await flow.async_step_add_timer()
+            add_unavail = await flow.async_step_add_schedule()
             assert add_unavail["type"] is FlowResultType.ABORT
             assert add_unavail["reason"] == "native_api_unavailable"
 
             # Direct bool quantity check
             coordinator.native_api = AsyncMock(spec=DolphinNative)
-            bool_qty = await flow.async_step_add_timer(
+            bool_qty = await flow.async_step_add_schedule(
                 {
                     ATTR_TIME: "07:00:00",
                     ATTR_DAYS: ["Sun"],
@@ -1239,29 +1299,29 @@ def test_strings_and_english_translations_in_sync() -> None:
     assert set(options["step"].keys()) == {
         "init",
         "settings",
-        "add_timer",
-        "edit_timer",
-        "edit_timer_details",
-        "delete_timer",
+        "add_schedule",
+        "edit_schedule",
+        "edit_schedule_details",
+        "delete_schedule",
     }
     assert set(options["step"]["init"]["menu_options"].keys()) == {
         "settings",
-        "add_timer",
-        "edit_timer",
-        "delete_timer",
+        "add_schedule",
+        "edit_schedule",
+        "delete_schedule",
     }
     assert set(options["error"].keys()) == {
         "native_auth",
         "days_required",
         "invalid_time",
         "invalid_quantity",
-        "timer_action_failed",
+        "schedule_action_failed",
     }
     assert set(options["abort"].keys()) == {
         "native_api_unavailable",
-        "no_timers",
-        "timer_not_found",
-        "timer_added",
-        "timer_updated",
-        "timer_deleted",
+        "no_schedules",
+        "schedule_not_found",
+        "schedule_added",
+        "schedule_updated",
+        "schedule_deleted",
     }

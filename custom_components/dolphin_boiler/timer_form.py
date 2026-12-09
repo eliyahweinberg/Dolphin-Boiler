@@ -27,8 +27,9 @@ from .const import (
     ATTR_DEVICE_NAME,
     ATTR_IS_ONCE,
     ATTR_QUANTITY,
+    ATTR_SCHEDULE_ID,
     ATTR_TIME,
-    ATTR_TIMER_ID,
+    DROP_SWITCH_COUNT,
     MAX_TEMP,
     VALID_TIMER_DAYS,
 )
@@ -36,7 +37,6 @@ from .coordinator import UpdateCoordinator
 
 _DEFAULT_TIMER_TIME = "07:00:00"
 _DEFAULT_TIMER_QUANTITY = 55
-_MIN_TEMP_QUANTITY = 37
 _TIMER_KEY_SEPARATOR = "\x1f"
 _STRICT_TIME_PATTERN = re.compile(
     r"^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"
@@ -131,13 +131,53 @@ def format_timer_time(raw_time: str) -> str:
     return cleaned or "--:--"
 
 
-def _format_timer_quantity(quantity: int) -> str:
-    """Format a timer quantity as temperature or shower count."""
-    if quantity >= _MIN_TEMP_QUANTITY:
-        return f"{quantity}°C"
-    if quantity == 1:
-        return "1 shower"
-    return f"{quantity} showers"
+def _format_shower_count(count: int) -> str:
+    """Return singular or plural shower count label."""
+    return "1 Shower" if count == 1 else f"{count} Showers"
+
+
+def _parse_shower_temp(raw_temp: Any) -> int | None:
+    """Parse a whole-number temperature from int, float, or numeric string."""
+    if isinstance(raw_temp, bool):
+        return None
+    if isinstance(raw_temp, int):
+        return raw_temp
+    if isinstance(raw_temp, float):
+        return int(raw_temp) if raw_temp.is_integer() else None
+    if isinstance(raw_temp, str):
+        cleaned = raw_temp.strip()
+        if not cleaned:
+            return None
+        try:
+            return int(cleaned)
+        except ValueError:
+            try:
+                parsed = float(cleaned)
+            except ValueError:
+                return None
+            return int(parsed) if parsed.is_integer() else None
+    return None
+
+
+def format_schedule_target(
+    quantity: int | None,
+    shower_temperatures: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Format a schedule quantity as shower count or temperature in °C."""
+    if quantity is None:
+        return None
+    if 1 <= quantity <= DROP_SWITCH_COUNT:
+        return _format_shower_count(quantity)
+    if isinstance(shower_temperatures, list):
+        for index, item in enumerate(
+            shower_temperatures[:DROP_SWITCH_COUNT], start=1
+        ):
+            if not isinstance(item, dict):
+                continue
+            parsed_temp = _parse_shower_temp(item.get("temp"))
+            if parsed_temp is not None and parsed_temp == quantity:
+                return _format_shower_count(index)
+    return f"{quantity}°C"
 
 
 def format_timer_label(
@@ -155,8 +195,11 @@ def format_timer_label(
         parts.append("Once")
     elif timer.days:
         parts.append(", ".join(timer.days))
-    if timer.quantity is not None:
-        parts.append(_format_timer_quantity(timer.quantity))
+    device_data = coordinator.data.get(device_name) if coordinator.data else None
+    shower_temps = device_data.showerTemperature if device_data is not None else None
+    target_label = format_schedule_target(timer.quantity, shower_temps)
+    if target_label is not None:
+        parts.append(target_label)
     summary = " — ".join(parts)
     if include_device:
         return f"{coordinator.get_device_name(device_name)} ({device_name}): {summary}"
@@ -186,7 +229,7 @@ def resolve_timer_choice(
     choices: list[TimerChoice], user_input: Mapping[str, Any]
 ) -> tuple[str, str] | None:
     """Resolve a submitted timer choice key to (device_name, timer_id)."""
-    selected_key = user_input.get(ATTR_TIMER_ID)
+    selected_key = user_input.get(ATTR_SCHEDULE_ID)
     if not isinstance(selected_key, str):
         return None
     for choice in choices:
@@ -313,7 +356,7 @@ def build_timer_select_schema(
     ]
     return vol.Schema(
         {
-            vol.Required(ATTR_TIMER_ID, default=default): SelectSelector(
+            vol.Required(ATTR_SCHEDULE_ID, default=default): SelectSelector(
                 SelectSelectorConfig(
                     options=options,
                     mode=SelectSelectorMode.DROPDOWN,
