@@ -9,6 +9,11 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .API.dolphin import Device, Dolphin, User
 from .API.dolphin_native import DolphinNative
 from .const import DEFAULT_DEVICE_NAME, DOMAIN, UPDATE_INTERVAL
+from .shower_counter import (
+    ShowerPortionTable,
+    build_shower_portion_table,
+    parse_shower_points,
+)
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -29,6 +34,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         self.user: User = user
         self.native_api: DolphinNative | None = native_api
         self.timers_synced: set[str] = set()
+        self._shower_tables: dict[str, ShowerPortionTable] = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -52,6 +58,31 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             nickname if isinstance(nickname, str) and nickname
             else DEFAULT_DEVICE_NAME
         )
+
+    def get_shower_portion_table(self, device: str) -> ShowerPortionTable | None:
+        """Return the pre-computed shower portion table for a device, if available."""
+        return self._shower_tables.get(device)
+
+    def _sync_shower_portion_tables(self, devices: dict[str, Device]) -> None:
+        """Keep cached shower portion tables in sync with device payloads."""
+        for stale_device in set(self._shower_tables) - set(devices):
+            self._shower_tables.pop(stale_device, None)
+
+        for device_name, device in devices.items():
+            points = parse_shower_points(device.showerTemperature)
+            if not points:
+                self._shower_tables.pop(device_name, None)
+                continue
+
+            existing = self._shower_tables.get(device_name)
+            if existing is not None and existing.source_points == points:
+                continue
+
+            table = build_shower_portion_table(points)
+            if table is None:
+                self._shower_tables.pop(device_name, None)
+            else:
+                self._shower_tables[device_name] = table
 
     async def _async_update_device_timers(
         self, device_name: str, device: Device
@@ -85,6 +116,8 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             devices = await self.dolphin.update(self.user)
         except Exception as err:
             raise UpdateFailed(f"Error communicating with Dolphin API: {err}") from err
+
+        self._sync_shower_portion_tables(devices)
 
         if self.native_api is not None:
             for device_name, device in devices.items():

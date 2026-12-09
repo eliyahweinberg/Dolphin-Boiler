@@ -1,0 +1,290 @@
+"""Unit tests for the Dolphin shower portion counter module."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import pytest
+
+from custom_components.dolphin_boiler.const import DEFAULT_SHOWER_BASE_TEMP
+from custom_components.dolphin_boiler.shower_counter import (
+    build_shower_portion_table,
+    parse_shower_points,
+)
+
+
+class TestParseShowerPoints:
+    """Tests for parse_shower_points."""
+
+    def test_parses_explicit_drop_and_temp(self) -> None:
+        raw: list[dict[str, Any]] = [
+            {"drop": 2, "temp": 44},
+            {"drop": 1, "temp": 38},
+            {"drop": 3, "temp": 50},
+        ]
+        assert parse_shower_points(raw) == ((1, 38.0), (2, 44.0), (3, 50.0))
+
+    def test_falls_back_to_one_based_index_when_drop_missing(self) -> None:
+        raw: list[dict[str, Any]] = [
+            {"temp": 38},
+            {"temp": 44},
+            {"drop": None, "temp": 50},
+        ]
+        assert parse_shower_points(raw) == ((1, 38.0), (2, 44.0), (3, 50.0))
+
+    def test_parses_numeric_strings_and_floats(self) -> None:
+        raw: list[dict[str, Any]] = [
+            {"drop": "1", "temp": "38.5"},
+            {"drop": 2.0, "temp": " 44 "},
+            {"temp": 50.25},
+        ]
+        assert parse_shower_points(raw) == ((1, 38.5), (2, 44.0), (3, 50.25))
+
+    def test_keeps_more_than_six_entries(self) -> None:
+        raw: list[dict[str, Any]] = [
+            {"drop": i, "temp": 32 + i * 6} for i in range(1, 9)
+        ]
+        parsed = parse_shower_points(raw)
+        assert len(parsed) == 8
+        assert parsed[-1] == (8, 80.0)
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            None,
+            [],
+            [{"temp": None}],
+            [{"temp": True}],
+            [{"temp": False}],
+            [{"temp": float("nan")}],
+            [{"temp": float("inf")}],
+            [{"temp": float("-inf")}],
+            [{"temp": "nan"}],
+            [{"temp": "inf"}],
+            [{"temp": 0}],
+            [{"temp": 0.0}],
+            [{"temp": -10}],
+            [{"temp": "-5"}],
+            [{"temp": ""}],
+            [{"temp": "not-a-number"}],
+            [{}],
+        ],
+    )
+    def test_rejects_invalid_and_empty_entries(
+        self, raw: list[dict[str, Any]] | None
+    ) -> None:
+        assert parse_shower_points(raw) == ()
+
+    def test_filters_invalid_items_and_preserves_valid_indices(self) -> None:
+        raw: list[Any] = [
+            {"temp": 38},
+            "not-a-dict",
+            {"temp": True},
+            {"drop": True, "temp": 44},
+            {"drop": -1, "temp": 50},
+            {"temp": "bad"},
+            {"drop": 7, "temp": 74},
+        ]
+        assert parse_shower_points(raw) == (
+            (1, 38.0),
+            (4, 44.0),
+            (5, 50.0),
+            (7, 74.0),
+        )
+
+
+class TestShowerPortionTable:
+    """Tests for build_shower_portion_table and ShowerPortionTable.calculate."""
+
+    def test_empty_points_returns_none(self) -> None:
+        assert build_shower_portion_table(()) is None
+
+    @pytest.mark.parametrize(
+        ("temp", "expected"),
+        [
+            (38, 1),
+            (44, 2),
+            (50, 3),
+            (56, 4),
+            (62, 5),
+            (68, 6),
+        ],
+    )
+    def test_exact_temperature_matches_return_int(
+        self, temp: float, expected: int
+    ) -> None:
+        table = build_shower_portion_table(
+            ((1, 38.0), (2, 44.0), (3, 50.0), (4, 56.0), (5, 62.0), (6, 68.0))
+        )
+        assert table is not None
+        result = table.calculate(temp)
+        assert result == expected
+        assert type(result) is int
+
+    @pytest.mark.parametrize(
+        ("temp", "expected"),
+        [
+            (40, 1.3),
+            (41, 1.5),
+            (35, 0.5),
+        ],
+    )
+    def test_canonical_fractional_interpolation(
+        self, temp: float, expected: float
+    ) -> None:
+        table = build_shower_portion_table(
+            ((1, 38.0), (2, 44.0), (3, 50.0), (4, 56.0), (5, 62.0), (6, 68.0))
+        )
+        assert table is not None
+        result = table.calculate(temp)
+        assert result == expected
+        assert type(result) is float
+
+    @pytest.mark.parametrize(
+        ("temp", "expected", "expected_type"),
+        [
+            (34, 0.2, float),
+            (41, 1, int),
+            (45.5, 1.5, float),
+            (53, 2.5, float),
+            (65, 4, int),
+        ],
+    )
+    def test_live_like_uneven_intervals(
+        self, temp: float, expected: int | float, expected_type: type[int | float]
+    ) -> None:
+        table = build_shower_portion_table(
+            ((1, 41.0), (2, 50.0), (3, 56.0), (4, 65.0))
+        )
+        assert table is not None
+        result = table.calculate(temp)
+        assert result == expected
+        assert type(result) is expected_type
+
+    def test_below_one_shower_uses_first_step_interval(self) -> None:
+        table = build_shower_portion_table(
+            ((1, 38.0), (2, 44.0), (3, 50.0), (4, 56.0), (5, 62.0), (6, 68.0))
+        )
+        assert table is not None
+        assert table.min_temp == 32.0
+        assert table.calculate(35) == 0.5
+
+        at_min = table.calculate(32)
+        assert at_min == 0
+        assert type(at_min) is int
+
+        below_min = table.calculate(20)
+        assert below_min == 0
+        assert type(below_min) is int
+
+    def test_single_shower_above_default_base_temp(self) -> None:
+        assert DEFAULT_SHOWER_BASE_TEMP == 32
+        table = build_shower_portion_table(((1, 42.0),))
+        assert table is not None
+        assert table.min_temp == 32.0
+
+        mid = table.calculate(37)
+        assert mid == 0.5
+        assert type(mid) is float
+
+        for temp, expected in ((32, 0), (25, 0), (42, 1), (50, 1)):
+            result = table.calculate(temp)
+            assert result == expected
+            assert type(result) is int
+
+    @pytest.mark.parametrize("first_temp", [30.0, 32.0])
+    def test_single_shower_at_or_below_default_base_temp(
+        self, first_temp: float
+    ) -> None:
+        table = build_shower_portion_table(((1, first_temp),))
+        assert table is not None
+        assert table.min_temp == first_temp
+        assert table.segments == ()
+
+        below = table.calculate(first_temp - 1)
+        assert below == 0
+        assert type(below) is int
+
+        exact = table.calculate(first_temp)
+        assert exact == 1
+        assert type(exact) is int
+
+        above = table.calculate(first_temp + 5)
+        assert above == 1
+        assert type(above) is int
+
+    def test_above_max_temp_caps_at_six_or_higher_api_count(self) -> None:
+        table_six = build_shower_portion_table(
+            ((1, 38.0), (2, 44.0), (3, 50.0), (4, 56.0), (5, 62.0), (6, 68.0))
+        )
+        assert table_six is not None
+        assert table_six.max_showers == 6
+        capped_six = table_six.calculate(75)
+        assert capped_six == 6
+        assert type(capped_six) is int
+
+        table_eight = build_shower_portion_table(
+            tuple((i, float(32 + i * 6)) for i in range(1, 9))
+        )
+        assert table_eight is not None
+        assert table_eight.max_showers == 8
+        assert table_eight.calculate(74) == 7
+        capped_eight = table_eight.calculate(85)
+        assert capped_eight == 8
+        assert type(capped_eight) is int
+
+    def test_fewer_than_six_entries_supported(self) -> None:
+        table = build_shower_portion_table(((1, 40.0), (2, 50.0)))
+        assert table is not None
+        assert table.min_temp == 30.0
+        assert table.max_showers == 2
+        assert table.calculate(35) == 0.5
+        assert table.calculate(45) == 1.5
+        assert table.calculate(60) == 2
+
+    def test_duplicate_and_non_ascending_temperatures(self) -> None:
+        dup_start = build_shower_portion_table(((1, 38.0), (2, 38.0), (3, 44.0)))
+        assert dup_start is not None
+        assert dup_start.min_temp == 38.0
+        assert dup_start.calculate(37) == 0
+        assert dup_start.calculate(38) == 2
+        assert dup_start.calculate(41) == 2.5
+        assert dup_start.calculate(44) == 3
+
+        non_asc = build_shower_portion_table(
+            ((1, 38.0), (2, 44.0), (3, 40.0), (4, 50.0))
+        )
+        assert non_asc is not None
+        assert non_asc.calculate(41) == 1.5
+        assert non_asc.calculate(45) == 3.5
+
+        strictly_desc = build_shower_portion_table(((1, 50.0), (2, 44.0)))
+        assert strictly_desc is not None
+        assert strictly_desc.segments == ()
+        assert strictly_desc.calculate(40) == 0
+        assert strictly_desc.calculate(45) == 2
+
+    @pytest.mark.parametrize(
+        "temp", [None, True, False, float("nan"), math.inf, -math.inf]
+    )
+    def test_invalid_temperatures_return_none(self, temp: float | None) -> None:
+        table = build_shower_portion_table(((1, 38.0), (2, 44.0)))
+        assert table is not None
+        assert table.calculate(temp) is None
+
+    @pytest.mark.parametrize(
+        ("temp", "expected"),
+        [
+            (32.3, 0),
+            (40.7, 1),
+        ],
+    )
+    def test_interpolated_values_rounding_to_whole_numbers_return_int(
+        self, temp: float, expected: int
+    ) -> None:
+        table = build_shower_portion_table(((1, 41.0), (2, 50.0)))
+        assert table is not None
+        result = table.calculate(temp)
+        assert result == expected
+        assert type(result) is int

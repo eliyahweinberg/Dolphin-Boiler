@@ -50,6 +50,7 @@ Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplit
 A device is created for each dolphin unit. Each device contains:
 
 - `Water heater`
+- `Available showers sensor`
 - `Electric current sensor (on supported devices)`
 - `Estimated target time sensor`
 - `Fixed temperature switch`

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 
 from homeassistant.components.sensor import (
@@ -14,7 +16,16 @@ from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, ENERGY_METER_ENABLED, MANUFACTURER
+from .API.models import Device
+from .const import (
+    DOMAIN,
+    ENERGY_METER_ENABLED,
+    MANUFACTURER,
+    SENSOR_AVAILABLE_SHOWERS_ICON,
+    SENSOR_AVAILABLE_SHOWERS_NAME,
+    SENSOR_AVAILABLE_SHOWERS_SUFFIX,
+    UNIT_SHOWERS,
+)
 from .coordinator import UpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,6 +38,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    """Set up Dolphin sensor entities from a config entry."""
     coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities: list[SensorEntity] = []
 
@@ -39,58 +51,24 @@ async def async_setup_entry(
                 entities.append(
                     PowerSensor(hass=hass, coordinator=coordinator, device=device)
                 )
-            entities.append(
-                EstimatedTimeSensor(
-                    hass=hass, coordinator=coordinator, device=device
-                )
+            entities.extend(
+                [
+                    EstimatedTimeSensor(
+                        hass=hass, coordinator=coordinator, device=device
+                    ),
+                    AvailableShowersSensor(
+                        hass=hass, coordinator=coordinator, device=device
+                    ),
+                ]
             )
 
     async_add_entities(entities)
 
 
-class PowerSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
-    _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
-    _attr_device_class = SensorDeviceClass.CURRENT
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_name = "Electric current"
-    _attr_icon = "mdi:lightning-bolt"
+class _BaseDolphinSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
+    """Shared base class for Dolphin boiler sensor entities."""
 
-    def __init__(
-        self, hass: HomeAssistant, coordinator: UpdateCoordinator, device: str
-    ) -> None:
-        super().__init__(coordinator)
-        self._hass = hass
-        self._device = device
-        self._attr_unique_id = f"{Platform.SENSOR}.{device.lower()}_electric_current"
-        self.entity_id = async_generate_entity_id(
-            ENTITY_ID_FORMAT, f"{device}_electric_current", hass=hass
-        )
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device)},
-            manufacturer=MANUFACTURER,
-            name=coordinator.get_device_name(device),
-        )
-
-    @property
-    def available(self) -> bool:
-        """Return availability."""
-        return (
-            super().available
-            and self.coordinator.data is not None
-            and self._device in self.coordinator.data
-        )
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the electric current."""
-        if not self.coordinator.data or self._device not in self.coordinator.data:
-            return None
-        return self.coordinator.data[self._device].energy
-
-
-class EstimatedTimeSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
-    _attr_name = "Estimated target time"
-    _attr_icon = "mdi:timer-sand"
+    _entity_suffix: str
 
     def __init__(
         self, hass: HomeAssistant, coordinator: UpdateCoordinator, device: str
@@ -99,10 +77,10 @@ class EstimatedTimeSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
         self._hass = hass
         self._device = device
         self._attr_unique_id = (
-            f"{Platform.SENSOR}.{device.lower()}_estimated_target_time"
+            f"{Platform.SENSOR}.{device.lower()}_{self._entity_suffix}"
         )
         self.entity_id = async_generate_entity_id(
-            ENTITY_ID_FORMAT, f"{device}_estimated_target_time", hass=hass
+            ENTITY_ID_FORMAT, f"{device}_{self._entity_suffix}", hass=hass
         )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._device)},
@@ -110,20 +88,87 @@ class EstimatedTimeSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
             name=coordinator.get_device_name(device),
         )
 
+    def _get_device(self) -> Device | None:
+        """Return the latest coordinator Device payload for this entity."""
+        if not self.coordinator.data:
+            return None
+        return self.coordinator.data.get(self._device)
+
     @property
     def available(self) -> bool:
         """Return availability."""
+        return super().available and self._get_device() is not None
+
+
+class PowerSensor(_BaseDolphinSensor):
+    """Sensor exposing the Dolphin boiler's electric current."""
+
+    _entity_suffix = "electric_current"
+    _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
+    _attr_device_class = SensorDeviceClass.CURRENT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_name = "Electric current"
+    _attr_icon = "mdi:lightning-bolt"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the electric current."""
+        device = self._get_device()
+        return device.energy if device is not None else None
+
+
+class EstimatedTimeSensor(_BaseDolphinSensor):
+    """Sensor exposing the Dolphin boiler's estimated target time."""
+
+    _entity_suffix = "estimated_target_time"
+    _attr_name = "Estimated target time"
+    _attr_icon = "mdi:timer-sand"
+
+    @property
+    def available(self) -> bool:
+        """Return availability."""
+        device = self._get_device()
         return (
             super().available
-            and self.coordinator.data is not None
-            and self._device in self.coordinator.data
-            and self.coordinator.data[self._device].power
-            and self.coordinator.data[self._device].estimatedTargetTime is not None
+            and device is not None
+            and device.power
+            and device.estimatedTargetTime is not None
         )
 
     @property
     def native_value(self) -> str | None:
         """Return the estimated target time."""
-        if not self.coordinator.data or self._device not in self.coordinator.data:
+        device = self._get_device()
+        return device.estimatedTargetTime if device is not None else None
+
+
+class AvailableShowersSensor(_BaseDolphinSensor):
+    """Sensor exposing the estimated number of available hot showers."""
+
+    _entity_suffix = SENSOR_AVAILABLE_SHOWERS_SUFFIX
+    _attr_name = SENSOR_AVAILABLE_SHOWERS_NAME
+    _attr_icon = SENSOR_AVAILABLE_SHOWERS_ICON
+    _attr_native_unit_of_measurement = UNIT_SHOWERS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    @property
+    def available(self) -> bool:
+        """Return availability."""
+        device = self._get_device()
+        return (
+            super().available
+            and device is not None
+            and device.temperature is not None
+            and self.coordinator.get_shower_portion_table(self._device) is not None
+        )
+
+    @property
+    def native_value(self) -> int | float | None:
+        """Return the estimated number of available showers."""
+        if not super().available:
             return None
-        return self.coordinator.data[self._device].estimatedTargetTime
+        device = self._get_device()
+        table = self.coordinator.get_shower_portion_table(self._device)
+        if device is None or device.temperature is None or table is None:
+            return None
+        return table.calculate(device.temperature)
