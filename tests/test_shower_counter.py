@@ -7,7 +7,11 @@ from typing import Any
 
 import pytest
 
-from custom_components.dolphin_boiler.const import DEFAULT_SHOWER_BASE_TEMP
+from custom_components.dolphin_boiler.const import (
+    DEFAULT_SHOWER_BASE_TEMP,
+    MAX_TEMP,
+    MIN_TEMP,
+)
 from custom_components.dolphin_boiler.shower_counter import (
     build_shower_portion_table,
     parse_shower_points,
@@ -146,7 +150,7 @@ class TestShowerPortionTable:
         [
             (34, 0.2, float),
             (41, 1, int),
-            (45.5, 1.5, float),
+            (45.5, 1.4, float),
             (53, 2.5, float),
             (65, 4, int),
         ],
@@ -274,17 +278,111 @@ class TestShowerPortionTable:
         assert table.calculate(temp) is None
 
     @pytest.mark.parametrize(
-        ("temp", "expected"),
+        ("temp", "expected", "expected_type"),
         [
-            (32.3, 0),
-            (40.7, 1),
+            (32.3, 0, int),
+            (40.7, 0.9, float),
+            (41.9, 1, int),
         ],
     )
-    def test_interpolated_values_rounding_to_whole_numbers_return_int(
-        self, temp: float, expected: int
+    def test_fractional_temperatures_floor_to_whole_degree_lookup(
+        self,
+        temp: float,
+        expected: int | float,
+        expected_type: type[int | float],
     ) -> None:
         table = build_shower_portion_table(((1, 41.0), (2, 50.0)))
         assert table is not None
-        result = table.calculate(temp)
+        result = table.get_showers(temp)
         assert result == expected
-        assert type(result) is int
+        assert type(result) is expected_type
+
+
+class TestBidirectionalLookupMaps:
+    """Tests for pre-computed degrees_to_showers and showers_to_degrees maps."""
+
+    def test_degrees_to_showers_map_covers_system_bounds_and_is_immutable(
+        self,
+    ) -> None:
+        table = build_shower_portion_table(
+            ((1, 38.0), (2, 44.0), (3, 50.0), (4, 56.0), (5, 62.0), (6, 68.0))
+        )
+        assert table is not None
+        assert MIN_TEMP in table.degrees_to_showers
+        assert MAX_TEMP in table.degrees_to_showers
+        assert table.degrees_to_showers[MIN_TEMP] == 0
+        assert table.degrees_to_showers[38] == 1
+        assert table.degrees_to_showers[40] == 1.3
+        assert table.degrees_to_showers[68] == 6
+        assert table.degrees_to_showers[MAX_TEMP] == 6
+
+        with pytest.raises(TypeError):
+            table.degrees_to_showers[40] = 99  # type: ignore[index]
+
+    def test_showers_to_degrees_map_covers_all_tenth_steps_and_is_immutable(
+        self,
+    ) -> None:
+        table = build_shower_portion_table(
+            ((1, 38.0), (2, 44.0), (3, 50.0), (4, 56.0), (5, 62.0), (6, 68.0))
+        )
+        assert table is not None
+        # 0.0 through 6.0 in 0.1 steps -> 61 entries.
+        assert len(table.showers_to_degrees) == 61
+        assert table.get_degrees(0) == 32
+        assert table.get_degrees(0.5) == 35
+        assert table.get_degrees(1) == 38
+        assert table.get_degrees(1.3) == 40
+        assert table.get_degrees(1.5) == 41
+        assert table.get_degrees(2) == 44
+        assert table.get_degrees(6) == 68
+        # Clamping outside bounds.
+        assert table.get_degrees(-1) == 32
+        assert table.get_degrees(10) == 68
+
+        with pytest.raises(TypeError):
+            table.showers_to_degrees[1] = 99  # type: ignore[index]
+
+    @pytest.mark.parametrize(
+        "showers", [None, True, False, float("nan"), math.inf, -math.inf]
+    )
+    def test_get_degrees_invalid_inputs_return_none(
+        self, showers: float | None
+    ) -> None:
+        table = build_shower_portion_table(((1, 38.0), (2, 44.0)))
+        assert table is not None
+        assert table.get_degrees(showers) is None
+
+    def test_get_degrees_handles_duplicate_and_descending_temperatures(self) -> None:
+        dup = build_shower_portion_table(((1, 38.0), (2, 38.0), (3, 44.0)))
+        assert dup is not None
+        assert dup.get_degrees(0) == 38
+        assert dup.get_degrees(1) == 38
+        assert dup.get_degrees(2) == 38
+        assert dup.get_degrees(2.5) == 41
+        assert dup.get_degrees(3) == 44
+
+        desc = build_shower_portion_table(((1, 50.0), (2, 44.0)))
+        assert desc is not None
+        assert desc.get_degrees(0) == 50
+        assert desc.get_degrees(1) == 44
+        assert desc.get_degrees(2) == 44
+
+    def test_degrees_to_showers_extends_above_max_temp(self) -> None:
+        table = build_shower_portion_table(
+            tuple((i, float(32 + i * 6)) for i in range(1, 9))
+        )
+        assert table is not None
+        assert table.max_temp == 80.0
+        assert table.max_temp > MAX_TEMP
+        assert 80 in table.degrees_to_showers
+        assert table.degrees_to_showers[80] == 8
+        assert table.degrees_to_showers[74] == 7
+
+    def test_degrees_to_showers_extends_below_min_temp(self) -> None:
+        table = build_shower_portion_table(((1, 20.0), (2, 25.0)))
+        assert table is not None
+        assert table.min_temp == 15.0
+        assert table.min_temp < MIN_TEMP
+        assert 15 in table.degrees_to_showers
+        assert table.degrees_to_showers[15] == 0
+        assert table.degrees_to_showers[18] == 0.6

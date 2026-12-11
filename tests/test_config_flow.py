@@ -675,6 +675,7 @@ def _setup_loaded_entry(
         if shower_temperatures and dev_id in shower_temperatures:
             dev.showerTemperature = shower_temperatures[dev_id]
         coordinator.data[dev_id] = dev
+    coordinator._sync_shower_portion_tables(coordinator.data)
     coordinator.async_refresh = AsyncMock()  # type: ignore[method-assign]
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
@@ -1014,7 +1015,7 @@ class TestOptionsFlowMenuAndTimers:
         assert "Main Boiler (AA:BB:CC):" in options[0]["label"]
         assert "07:30" in options[0]["label"]
         assert "Morning" in options[0]["label"]
-        assert "58°C" in options[0]["label"]
+        assert "58°" in options[0]["label"]
         assert "Guest Boiler (DD:EE:FF):" in options[1]["label"]
         assert "Once" in options[1]["label"]
         assert "2 Showers" in options[1]["label"]
@@ -1190,28 +1191,28 @@ class TestOptionsFlowMenuAndTimers:
     async def test_schedule_select_labels_match_configured_shower_temperatures(
         self, hass: HomeAssistant
     ) -> None:
-        """Dropdown labels format matching showerTemperature as N Showers."""
+        """Dropdown labels show degrees, showers (Nx), and compact 2-letter days."""
         timers = {
             "t1": Timer(
                 id="t1",
                 is_active=True,
                 time="07:00:00",
-                days=["Sun"],
+                days=["Sun", "Mon", "Tue"],
                 quantity=38,
             ),
             "t2": Timer(
                 id="t2",
                 is_active=True,
                 time="08:00:00",
-                days=["Mon"],
-                quantity=50,
+                days=["Mon", "Wed", "Fri"],
+                quantity=3,
             ),
             "t3": Timer(
                 id="t3",
                 is_active=True,
                 time="09:00:00",
                 days=[],
-                quantity=55,
+                quantity=40,
             ),
         }
         shower_temps = [
@@ -1239,10 +1240,79 @@ class TestOptionsFlowMenuAndTimers:
             assert schema is not None
             labels = [opt["label"] for opt in _timer_select_options(schema)]
             assert labels == [
-                "07:00 — Sun — 1 Shower",
-                "08:00 — Mon — 3 Showers",
-                "09:00 — Once — 55°C",
+                "07:00 - 38° 1 Shower (1x) Su-Tu",
+                "08:00 - 50° 3 Showers (3x) Mo/We/Fr",
+                "09:00 - 40° 1.3 Showers (1.3x) Once",
             ]
+
+    async def test_schedule_select_labels_convert_to_fahrenheit_when_configured(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Dropdown converts Celsius temperatures to Fahrenheit with ° symbol."""
+        from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+        hass.config.units = US_CUSTOMARY_SYSTEM
+        timers = {
+            "t1": Timer(
+                id="t1",
+                is_active=True,
+                time="07:00:00",
+                days=["Mon", "Wed", "Fri"],
+                quantity=44,
+            ),
+        }
+        shower_temps = [
+            {"temp": 38},
+            {"temp": 44},
+            {"temp": 50},
+            {"temp": 56},
+            {"temp": 62},
+            {"temp": 68},
+        ]
+        entry, _, _ = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", timers)},
+            shower_temperatures={"DEV_001": shower_temps},
+        )
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        schema = form["data_schema"]
+        assert schema is not None
+        labels = [opt["label"] for opt in _timer_select_options(schema)]
+        # 44°C == 111.2°F -> 111°
+        assert labels == ["07:00 - 111° 2 Showers (2x) Mo/We/Fr"]
+
+    async def test_schedule_select_labels_fallback_to_degrees_without_table(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Dropdown temporarily shows degrees when the lookup table is missing."""
+        timers = {
+            "t1": Timer(
+                id="t1",
+                is_active=True,
+                time="09:00:00",
+                days=[],
+                quantity=55,
+            ),
+        }
+        entry, _, _ = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", timers)},
+        )
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        schema = form["data_schema"]
+        assert schema is not None
+        labels = [opt["label"] for opt in _timer_select_options(schema)]
+        assert labels == ["09:00 - 55° Once"]
 
     async def test_timer_steps_abort_when_unavailable_or_empty(
         self, hass: HomeAssistant

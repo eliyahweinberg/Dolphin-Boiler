@@ -22,6 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin_boiler.API.dolphin_native import (
@@ -53,6 +54,7 @@ from custom_components.dolphin_boiler.switch import (
     TimerSwitch,
     async_setup_entry,
 )
+from custom_components.dolphin_boiler.timer_form import format_schedule_days
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
@@ -106,9 +108,9 @@ async def test_switch_registration_unique_ids_and_device_name(
         state = hass.states.get(drop_entity_id(index))
         assert state is not None
         expected_label = (
-            f"1 Shower - {temp}°C"
+            f"1 Shower (1x) - {temp}°"
             if index == 1
-            else f"{index} Showers - {temp}°C"
+            else f"{index} Showers ({index}x) - {temp}°"
         )
         assert state.attributes["friendly_name"] in {
             expected_label,
@@ -350,7 +352,7 @@ async def test_switch_missing_data_and_edge_guards(
 
     # DropSwitch with showerTemperature=None -> name has None, unavailable.
     coordinator.data[DEVICE_ID_PRIMARY].showerTemperature = None
-    assert drop.name == "1 Shower - None°C"
+    assert drop.name == "1 Shower (1x) - None°"
     assert drop.available is False
     await drop.async_turn_on()
 
@@ -506,12 +508,12 @@ async def test_timer_switch_registration_attributes_and_toggling(
         assert "Timer" not in state1.attributes["friendly_name"]
         assert "Timer" not in state2.attributes["friendly_name"]
         assert state1.attributes["friendly_name"] in {
-            "07:30 - 45°C",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 45°C",
+            "07:30 - 2.2x Su/Tu",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 2.2x Su/Tu",
         }
         assert state2.attributes["friendly_name"] in {
-            "19:45 - 60°C",
-            f"{DEVICE_NICKNAME_PRIMARY} 19:45 - 60°C",
+            "19:45 - 4.7x Once",
+            f"{DEVICE_NICKNAME_PRIMARY} 19:45 - 4.7x Once",
         }
         assert state1.attributes[ATTR_SCHEDULE_ID] == "101"
         assert state1.attributes[ATTR_TIME] == "07:30:00"
@@ -706,29 +708,55 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """TimerSwitch.name formats target, ignores label, and tracks showerTemperature."""
+    """TimerSwitch.name formats showers ('x'), compact days, and table updates."""
     # DEFAULT_SHOWER_TEMPERATURES = (38, 44, 50, 56, 62, 68)
     initial_timers = [
-        _timer_payload("101", time="07:30:00", quantity="55", label="Morning"),
-        _timer_payload("102", time="07:30:00", quantity="1", label="Single"),
-        _timer_payload("103", time="07:30:00", quantity="3", label="Direct3"),
-        _timer_payload("104", time="07:30:00", quantity="38", label="Preset1"),
-        _timer_payload("105", time="07:30:00", quantity="50", label="Preset3"),
-        _timer_payload("106", time="07:30:00", quantity="52", label="Custom52"),
-        _timer_payload("107", time="", quantity="55", label="NoTime"),
+        _timer_payload(
+            "101",
+            time="07:30:00",
+            day="Sun,Mon,Tue,Wed,Thu",
+            quantity="55",
+            label="Morning",
+        ),
+        _timer_payload(
+            "102", time="07:30:00", day="Fri,Sat", quantity="1", label="Single"
+        ),
+        _timer_payload(
+            "103",
+            time="07:30:00",
+            day="Sun,Mon,Tue,Wed,Thu,Fri,Sat",
+            quantity="3",
+            label="Daily3",
+        ),
+        _timer_payload(
+            "104", time="07:30:00", day="Sun,Tue,Thu", quantity="38", label="Preset1"
+        ),
+        _timer_payload(
+            "105",
+            time="07:30:00",
+            day="Sun,Mon,Tue,Wed,Thu,Sat",
+            quantity="50",
+            label="Preset3",
+        ),
+        _timer_payload(
+            "106", time="07:30:00", day="", quantity="40", label="Fractional"
+        ),
+        _timer_payload(
+            "107", time="", day="", quantity="55", label="NoTime"
+        ),
     ]
     entry = await _setup_native_entry(hass, fake_dolphin_cloud, initial_timers)
     try:
         coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
         expected_names = {
-            "101": "07:30 - 55°C",
-            "102": "07:30 - 1 Shower",
-            "103": "07:30 - 3 Showers",
-            "104": "07:30 - 1 Shower",
-            "105": "07:30 - 3 Showers",
-            "106": "07:30 - 52°C",
-            "107": "55°C",
+            "101": "07:30 - 3.8x Su-Th",
+            "102": "07:30 - 1x Fr/Sa",
+            "103": "07:30 - 3x Daily",
+            "104": "07:30 - 1x Su/Tu/Th",
+            "105": "07:30 - 3x Su-Th/Sa",
+            "106": "07:30 - 1.3x Once",
+            "107": "3.8x Once",
         }
         for timer_id, expected_name in expected_names.items():
             state = hass.states.get(_timer_entity_id(timer_id))
@@ -742,7 +770,7 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
             }
 
         # Update device.showerTemperature via coordinator refresh:
-        # 50 is no longer a preset (becomes 50°C), 52 becomes 3 Showers.
+        # 50 becomes 2.7x, 40 becomes 1x.
         fake_dolphin_cloud.set_device_state(
             DEVICE_ID_PRIMARY,
             showerTemperature=[
@@ -762,12 +790,37 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         assert state_105 is not None
         assert state_106 is not None
         assert state_105.attributes["friendly_name"] in {
-            "07:30 - 50°C",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 50°C",
+            "07:30 - 2.7x Su-Th/Sa",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 2.7x Su-Th/Sa",
         }
         assert state_106.attributes["friendly_name"] in {
-            "07:30 - 3 Showers",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 3 Showers",
+            "07:30 - 1x Once",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 1x Once",
+        }
+
+        # Temporary fallback to degrees when showerTemperature table is unavailable.
+        fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, showerTemperature=[])
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        state_101 = hass.states.get(_timer_entity_id("101"))
+        assert state_101 is not None
+        assert state_101.attributes["friendly_name"] in {
+            "07:30 - 55° Su-Th",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 55° Su-Th",
+        }
+
+        # Fahrenheit unit system converts degree fallback to Fahrenheit with °.
+        hass.config.units = US_CUSTOMARY_SYSTEM
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        state_101_f = hass.states.get(_timer_entity_id("101"))
+        assert state_101_f is not None
+        # 55°C == 131°F
+        assert state_101_f.attributes["friendly_name"] in {
+            "07:30 - 131° Su-Th",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 131° Su-Th",
         }
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
@@ -806,7 +859,7 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
         assert timer_switch.available is True
         assert timer_switch.is_on is True
 
-        # Missing quantity with valid time formats time only.
+        # Missing quantity with valid time formats time and Once.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999",
             is_active=True,
@@ -815,27 +868,27 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
             quantity=None,
             label="Morning",
         )
-        assert timer_switch.name == "07:30"
+        assert timer_switch.name == "07:30 Once"
 
-        # Missing time with quantity formats target only.
+        # Missing time with quantity formats target and Once.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="", days=[], quantity=30, label="Timer"
         )
-        assert timer_switch.name == "30°C"
+        assert timer_switch.name == "0x Once"
 
-        # 1-digit hour formats cleanly alongside target.
+        # 1-digit hour formats cleanly alongside target and Once.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7:30:00", days=[], quantity=30, label=""
         )
-        assert timer_switch.name == "07:30 - 30°C"
+        assert timer_switch.name == "07:30 - 0x Once"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7:30", days=[], quantity=30, label=""
         )
-        assert timer_switch.name == "07:30 - 30°C"
+        assert timer_switch.name == "07:30 - 0x Once"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7", days=[], quantity=2, label="Timer"
         )
-        assert timer_switch.name == "7 - 2 Showers"
+        assert timer_switch.name == "7 - 2x Once"
 
         # Native API disabled -> unavailable and turn_on/off return early.
         coordinator.native_api = None
@@ -1032,3 +1085,40 @@ async def test_sync_timer_entities_skips_async_remove_when_hass_is_none(
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+async def test_drop_switch_name_fahrenheit_unit_system(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+) -> None:
+    """DropSwitch.name converts Celsius to Fahrenheit with degree symbol only."""
+    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    hass.config.units = US_CUSTOMARY_SYSTEM
+
+    # DEFAULT_SHOWER_TEMPERATURES = (38, 44, 50, 56, 62, 68)
+    # 38°C -> 100°F, 44°C -> 111°F
+    drop1 = DropSwitch(
+        hass=hass, coordinator=coordinator, index=1, device=DEVICE_ID_PRIMARY
+    )
+    drop2 = DropSwitch(
+        hass=hass, coordinator=coordinator, index=2, device=DEVICE_ID_PRIMARY
+    )
+    assert drop1.name == "1 Shower (1x) - 100°"
+    assert drop2.name == "2 Showers (2x) - 111°"
+
+
+@pytest.mark.parametrize(
+    ("days", "is_once", "expected"),
+    [
+        (["fri", "Mon", "mon", "Sun"], False, "Su/Mo/Fr"),
+        (["Sun", "Mon", "Tue", "Thu", "Fri", "Sat"], False, "Su-Tu/Th-Sa"),
+        ([], False, ""),
+        (["Sun", "Funday", "", "Tue", "invalid"], False, "Su/Tu"),
+        (["Funday", "invalid"], False, ""),
+    ],
+)
+def test_format_schedule_days_edge_cases(
+    days: list[str], is_once: bool, expected: str
+) -> None:
+    """format_schedule_days normalizes case, duplicates, runs, empty, and unknowns."""
+    assert format_schedule_days(days, is_once=is_once) == expected

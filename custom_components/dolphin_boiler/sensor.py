@@ -171,4 +171,4 @@ class AvailableShowersSensor(_BaseDolphinSensor):
         table = self.coordinator.get_shower_portion_table(self._device)
         if device is None or device.temperature is None or table is None:
             return None
-        return table.calculate(device.temperature)
+        return table.get_showers(device.temperature)

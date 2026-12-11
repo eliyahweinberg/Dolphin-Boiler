@@ -29,9 +29,16 @@ from .const import (
     LEGACY_TIMER_UNIQUE_ID_MARKER,
     MANUFACTURER,
     SCHEDULE_UNIQUE_ID_MARKER,
+    SHOWER_TEMP_KEY,
 )
 from .coordinator import UpdateCoordinator
-from .timer_form import format_schedule_target, format_timer_time
+from .timer_form import (
+    format_schedule_days,
+    format_schedule_target,
+    format_shower_label,
+    format_temperature_display,
+    format_timer_time,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -242,12 +249,11 @@ class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         if self.coordinator.data and self._device in self.coordinator.data:
             showers = self.coordinator.data[self._device].showerTemperature
             if showers is not None and len(showers) > self._id - 1:
-                shower_temperature = showers[self._id - 1]["temp"]
-        return (
-            f"{self._id} Shower - {shower_temperature}°C"
-            if self._id == 1
-            else f"{self._id} Showers - {shower_temperature}°C"
+                shower_temperature = showers[self._id - 1][SHOWER_TEMP_KEY]
+        temp_display = format_temperature_display(
+            shower_temperature, self._hass.config.units.temperature_unit
         )
+        return f"{format_shower_label(self._id)} - {temp_display}"
 
     @property
     def available(self) -> bool:
@@ -291,7 +297,7 @@ class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
             return
 
         current_temp = device_data.temperature
-        drop_temperature = device_data.showerTemperature[self._id - 1]["temp"]
+        drop_temperature = device_data.showerTemperature[self._id - 1][SHOWER_TEMP_KEY]
 
         if (
             current_temp is None or current_temp <= drop_temperature
@@ -443,6 +449,22 @@ class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
             self.async_write_ha_state()
 
 
+def _compose_schedule_name(
+    time_label: str,
+    target_label: str,
+    days_label: str,
+    fallback: str,
+) -> str:
+    """Compose a compact schedule switch display name without parentheses."""
+    if time_label and target_label:
+        base = f"{time_label} - {target_label}"
+    else:
+        base = time_label or target_label
+    if not base:
+        return fallback
+    return f"{base} {days_label}" if days_label else base
+
+
 class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
     """Switch entity representing a Dolphin boiler timer."""
 
@@ -485,19 +507,20 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         """Return the name of the schedule switch."""
         if (timer := self._timer) is None:
             return self._timer_id
-        device_data = (
-            self.coordinator.data.get(self._device)
-            if self.coordinator.data
-            else None
-        )
         time_label = format_timer_time(timer.time) if timer.time else ""
-        shower_temps = (
-            device_data.showerTemperature if device_data is not None else None
+        shower_table = self.coordinator.get_shower_portion_table(self._device)
+        target_label = (
+            format_schedule_target(
+                timer.quantity,
+                shower_table,
+                temperature_unit=self._hass.config.units.temperature_unit,
+            )
+            or ""
         )
-        target_label = format_schedule_target(timer.quantity, shower_temps) or ""
-        if time_label and target_label:
-            return f"{time_label} - {target_label}"
-        return time_label or target_label or self._timer_id
+        days_label = format_schedule_days(timer.days, is_once=timer.is_once)
+        return _compose_schedule_name(
+            time_label, target_label, days_label, self._timer_id
+        )
 
     @property
     def available(self) -> bool:

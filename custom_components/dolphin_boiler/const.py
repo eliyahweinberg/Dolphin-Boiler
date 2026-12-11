@@ -23,7 +23,11 @@ SHOWER_DROP_KEY = "drop"
 MIN_SHOWER_COUNT = 0
 DEFAULT_SHOWER_BASE_TEMP = 32
 SHOWER_COUNT_PRECISION = 1
+SHOWER_TARGET_SUFFIX = "x"
+DEGREE_SYMBOL = "°"
 UNIT_SHOWERS = "showers"
+SHOWER_LABEL_SINGULAR = "Shower"
+SHOWER_LABEL_PLURAL = "Showers"
 SENSOR_AVAILABLE_SHOWERS_SUFFIX = "available_showers"
 SENSOR_AVAILABLE_SHOWERS_NAME = "Available showers"
 SENSOR_AVAILABLE_SHOWERS_ICON = "mdi:shower"
@@ -47,3 +51,17 @@ ATTR_IS_ONCE = "is_once"
 ATTR_QUANTITY = "quantity"
 ATTR_LABEL = "label"
 VALID_TIMER_DAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+TIMER_DAY_SHORT_NAMES: dict[str, str] = {
+    "Sun": "Su",
+    "Mon": "Mo",
+    "Tue": "Tu",
+    "Wed": "We",
+    "Thu": "Th",
+    "Fri": "Fr",
+    "Sat": "Sa",
+}
+SCHEDULE_DAYS_DAILY = "Daily"
+SCHEDULE_DAYS_ONCE = "Once"
+SCHEDULE_DAYS_RANGE_MIN_LENGTH = 3
+SCHEDULE_DAYS_RANGE_SEPARATOR = "-"
+SCHEDULE_DAYS_LIST_SEPARATOR = "/"

@@ -1,18 +1,24 @@
-"""Pure shower portion calculation helpers for Dolphin boiler temperatures."""
+"""Pure shower portion calculation helpers and lookup tables for Dolphin boilers."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from .const import (
     DEFAULT_SHOWER_BASE_TEMP,
+    MAX_TEMP,
     MIN_SHOWER_COUNT,
+    MIN_TEMP,
     SHOWER_COUNT_PRECISION,
     SHOWER_DROP_KEY,
     SHOWER_TEMP_KEY,
 )
+
+_SHOWER_STEP_SCALE = 10**SHOWER_COUNT_PRECISION
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,40 +34,54 @@ class ShowerPortionSegment:
 
 @dataclass(frozen=True, slots=True)
 class ShowerPortionTable:
-    """Pre-computed lookup and interpolation table for available showers."""
+    """Pre-computed bidirectional lookup tables for temperatures and showers."""
 
     source_points: tuple[tuple[int, float], ...]
     min_temp: float
     max_temp: float
     max_showers: int
     segments: tuple[ShowerPortionSegment, ...]
+    degrees_to_showers: Mapping[int, int | float]
+    showers_to_degrees: Mapping[int | float, int]
 
-    def calculate(self, temperature: float | None) -> int | float | None:
-        """Return available showers for a boiler temperature, or None if invalid."""
-        if (
-            temperature is None
-            or isinstance(temperature, bool)
-            or not math.isfinite(temperature)
-        ):
+    def get_showers(self, temperature: float | None) -> int | float | None:
+        """Look up available showers for a boiler temperature using floor rounding."""
+        if not _is_valid_number(temperature):
             return None
+        assert temperature is not None
         if temperature >= self.max_temp:
             return self.max_showers
         if temperature < self.min_temp:
             return MIN_SHOWER_COUNT
 
-        for segment in self.segments:
-            if segment.start_temp <= temperature <= segment.end_temp:
-                if temperature == segment.end_temp:
-                    return segment.end_showers
-                if temperature == segment.start_temp:
-                    return segment.base_showers
-                raw = (
-                    segment.base_showers
-                    + (temperature - segment.start_temp) * segment.portion_per_degree
-                )
-                return _format_shower_count(raw)
+        floored_temp = math.floor(temperature)
+        if floored_temp < self.min_temp:
+            return MIN_SHOWER_COUNT
+        return self.degrees_to_showers[floored_temp]
 
-        return MIN_SHOWER_COUNT
+    def calculate(self, temperature: float | None) -> int | float | None:
+        """Return available showers for a boiler temperature, or None if invalid."""
+        return self.get_showers(temperature)
+
+    def get_degrees(self, showers: float | None) -> int | None:
+        """Look up the integer temperature in °C for a target shower count."""
+        if not _is_valid_number(showers):
+            return None
+        assert showers is not None
+        if showers <= MIN_SHOWER_COUNT:
+            return self.showers_to_degrees[MIN_SHOWER_COUNT]
+        if showers >= self.max_showers:
+            return self.showers_to_degrees[self.max_showers]
+        return self.showers_to_degrees[_format_shower_count(showers)]
+
+
+def _is_valid_number(value: float | None) -> bool:
+    """Return True if value is a finite non-boolean number."""
+    return (
+        value is not None
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _parse_positive_int(value: Any) -> int | None:
@@ -140,6 +160,104 @@ def _make_segment(
     )
 
 
+def _calculate_showers_from_segments(
+    temperature: float,
+    segments: tuple[ShowerPortionSegment, ...],
+    min_temp: float,
+    max_temp: float,
+    max_showers: int,
+) -> int | float:
+    """Calculate shower count for a temperature from linear interpolation segments."""
+    if temperature >= max_temp:
+        return max_showers
+    if temperature < min_temp:
+        return MIN_SHOWER_COUNT
+
+    for segment in segments:
+        if segment.start_temp <= temperature <= segment.end_temp:
+            if temperature == segment.end_temp:
+                return segment.end_showers
+            if temperature == segment.start_temp:
+                return segment.base_showers
+            raw = (
+                segment.base_showers
+                + (temperature - segment.start_temp) * segment.portion_per_degree
+            )
+            return _format_shower_count(raw)
+
+    return MIN_SHOWER_COUNT
+
+
+def _calculate_degrees_from_segments(
+    showers: float,
+    segments: tuple[ShowerPortionSegment, ...],
+    min_temp: float,
+    max_temp: float,
+    max_showers: int,
+) -> int:
+    """Calculate rounded integer temperature for a shower count from segments."""
+    if showers <= MIN_SHOWER_COUNT:
+        return round(min_temp)
+    if showers >= max_showers:
+        return round(max_temp)
+
+    for segment in segments:
+        if segment.base_showers <= showers <= segment.end_showers:
+            if showers == segment.base_showers:
+                return round(segment.start_temp)
+            if showers == segment.end_showers:
+                return round(segment.end_temp)
+            raw_temp = (
+                segment.start_temp
+                + (showers - segment.base_showers) / segment.portion_per_degree
+            )
+            return round(raw_temp)
+        if showers < segment.base_showers:
+            return round(segment.start_temp)
+
+    return round(max_temp)
+
+
+def _build_degrees_to_showers_map(
+    segments: tuple[ShowerPortionSegment, ...],
+    min_temp: float,
+    max_temp: float,
+    max_showers: int,
+) -> Mapping[int, int | float]:
+    """Pre-compute integer degree to shower count lookup map."""
+    min_degree = min(MIN_TEMP, math.floor(min_temp))
+    max_degree = max(MAX_TEMP, math.ceil(max_temp))
+    return MappingProxyType(
+        {
+            degree: _calculate_showers_from_segments(
+                degree, segments, min_temp, max_temp, max_showers
+            )
+            for degree in range(min_degree, max_degree + 1)
+        }
+    )
+
+
+def _build_showers_to_degrees_map(
+    segments: tuple[ShowerPortionSegment, ...],
+    min_temp: float,
+    max_temp: float,
+    max_showers: int,
+) -> Mapping[int | float, int]:
+    """Pre-compute shower count (at configured precision steps) to integer °C map."""
+    start_step = MIN_SHOWER_COUNT * _SHOWER_STEP_SCALE
+    end_step = max_showers * _SHOWER_STEP_SCALE
+    return MappingProxyType(
+        {
+            (key := _format_shower_count(step / _SHOWER_STEP_SCALE)): (
+                _calculate_degrees_from_segments(
+                    key, segments, min_temp, max_temp, max_showers
+                )
+            )
+            for step in range(start_step, end_step + 1)
+        }
+    )
+
+
 def parse_shower_points(
     raw_showers: list[dict[str, Any]] | None,
 ) -> tuple[tuple[int, float], ...]:
@@ -163,7 +281,7 @@ def parse_shower_points(
 def build_shower_portion_table(
     points: tuple[tuple[int, float], ...],
 ) -> ShowerPortionTable | None:
-    """Build a ShowerPortionTable from sorted (drop, temp) points."""
+    """Build a ShowerPortionTable with lookup maps from (drop, temp) points."""
     if not points:
         return None
 
@@ -184,11 +302,18 @@ def build_shower_portion_table(
                 _make_segment(start_temp, end_temp, start_drop, end_drop)
             )
 
+    segment_tuple = tuple(segments)
     max_showers, max_temp = points[-1]
     return ShowerPortionTable(
         source_points=points,
         min_temp=base_temp,
         max_temp=max_temp,
         max_showers=max_showers,
-        segments=tuple(segments),
+        segments=segment_tuple,
+        degrees_to_showers=_build_degrees_to_showers_map(
+            segment_tuple, base_temp, max_temp, max_showers
+        ),
+        showers_to_degrees=_build_showers_to_degrees_map(
+            segment_tuple, base_temp, max_temp, max_showers
+        ),
     )
