@@ -41,8 +41,7 @@ from .const import (
     SCHEDULE_DAYS_RANGE_SEPARATOR,
     SHOWER_LABEL_PLURAL,
     SHOWER_LABEL_SINGULAR,
-    SHOWER_SHORT_LABEL_PLURAL,
-    SHOWER_SHORT_LABEL_SINGULAR,
+    SHOWER_SHORT_LABEL,
     TITLE_TEMP_SEPARATOR,
     VALID_TIMER_DAYS,
 )
@@ -169,12 +168,10 @@ def format_temperature_display(
 
 
 def format_shower_label(count: int | float, *, short: bool = False) -> str:
-    """Format a shower count with noun (e.g. '1.3 Showers' or '1.3 shwrs')."""
-    noun = (
-        (SHOWER_SHORT_LABEL_SINGULAR if count == 1 else SHOWER_SHORT_LABEL_PLURAL)
-        if short
-        else (SHOWER_LABEL_SINGULAR if count == 1 else SHOWER_LABEL_PLURAL)
-    )
+    """Format a shower count with noun (e.g. '1.3 Showers' or '1.3shw')."""
+    if short:
+        return f"{count}{SHOWER_SHORT_LABEL}"
+    noun = SHOWER_LABEL_SINGULAR if count == 1 else SHOWER_LABEL_PLURAL
     return f"{count} {noun}"
 
 

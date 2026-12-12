@@ -68,7 +68,7 @@ When enabled, the integration authenticates with Dolphin's native mobile API (`/
 
 Each configured cloud schedule is added directly under the **Dolphin device** as a dynamic `switch` entity (`switch.<device>_schedule_<schedule_id>`):
 
-- Entities are named `HH:MM - <showers>x <days>` (e.g., `07:00 - 2x Su-Th`, `07:00 - 1.3x Once`, `07:30 - 3x Daily`, `08:00 - 2x Fr/Sa`), converting degree targets into shower counts using the same pre-computed lookup table as the Available showers sensor (falling back to `°` in the configured Home Assistant temperature unit temporarily if shower temperatures have not loaded yet).
+- Entities are named `HH:MM <showers>shw <days> · <temp>°` (e.g., `07:00 1shw Sun, Fri · 41°`, `08:00 1.4shw Mon-Fri · 45°`, `07:00 1.3shw Once · 44°`, `07:30 3shw Daily · 50°`), converting degree targets into shower counts using the same pre-computed lookup table as the Available showers sensor (falling back to `°` in the configured Home Assistant temperature unit temporarily if shower temperatures have not loaded yet).
 - Turn the switch **on** or **off** from the device page or dashboards to enable or disable the schedule.
 - Entities are automatically added and removed as schedules are created or deleted.
 - State attributes include `schedule_id`, `time`, `days`, `is_once`, `quantity`, and `label`.
