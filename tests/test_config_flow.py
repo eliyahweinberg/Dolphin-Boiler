@@ -1014,8 +1014,9 @@ class TestOptionsFlowMenuAndTimers:
         assert len(options) == 2
         assert "Main Boiler (AA:BB:CC):" in options[0]["label"]
         assert "07:30" in options[0]["label"]
-        assert "Morning" in options[0]["label"]
+        assert "Sun, Fri" in options[0]["label"]
         assert "58°" in options[0]["label"]
+        assert "Morning" not in options[0]["label"]
         assert "Guest Boiler (DD:EE:FF):" in options[1]["label"]
         assert "Once" in options[1]["label"]
         assert "2 Showers" in options[1]["label"]
@@ -1240,9 +1241,9 @@ class TestOptionsFlowMenuAndTimers:
             assert schema is not None
             labels = [opt["label"] for opt in _timer_select_options(schema)]
             assert labels == [
-                "07:00 - 38° 1 Shower (1x) Su-Tu",
-                "08:00 - 50° 3 Showers (3x) Mo/We/Fr",
-                "09:00 - 40° 1.3 Showers (1.3x) Once",
+                "07:00 1 Shower Sun-Tue · 38°",
+                "08:00 3 Showers Mon, Wed, Fri · 50°",
+                "09:00 1.3 Showers Once · 40°",
             ]
 
     async def test_schedule_select_labels_convert_to_fahrenheit_when_configured(
@@ -1284,12 +1285,12 @@ class TestOptionsFlowMenuAndTimers:
         assert schema is not None
         labels = [opt["label"] for opt in _timer_select_options(schema)]
         # 44°C == 111.2°F -> 111°
-        assert labels == ["07:00 - 111° 2 Showers (2x) Mo/We/Fr"]
+        assert labels == ["07:00 2 Showers Mon, Wed, Fri · 111°"]
 
     async def test_schedule_select_labels_fallback_to_degrees_without_table(
         self, hass: HomeAssistant
     ) -> None:
-        """Dropdown temporarily shows degrees when the lookup table is missing."""
+        """Dropdown omits unavailable parts when the lookup table is missing."""
         timers = {
             "t1": Timer(
                 id="t1",
@@ -1297,6 +1298,20 @@ class TestOptionsFlowMenuAndTimers:
                 time="09:00:00",
                 days=[],
                 quantity=55,
+            ),
+            "t2": Timer(
+                id="t2",
+                is_active=True,
+                time="08:00:00",
+                days=["Mon", "Tue", "Wed", "Thu", "Fri"],
+                quantity=2,
+            ),
+            "t3": Timer(
+                id="t3",
+                is_active=True,
+                time="   ",
+                days=["Invalid"],
+                quantity=None,
             ),
         }
         entry, _, _ = _setup_loaded_entry(
@@ -1312,7 +1327,11 @@ class TestOptionsFlowMenuAndTimers:
         schema = form["data_schema"]
         assert schema is not None
         labels = [opt["label"] for opt in _timer_select_options(schema)]
-        assert labels == ["09:00 - 55° Once"]
+        assert labels == [
+            "09:00 Once · 55°",
+            "08:00 2 Showers Mon-Fri",
+            "--:--",
+        ]
 
     async def test_timer_steps_abort_when_unavailable_or_empty(
         self, hass: HomeAssistant

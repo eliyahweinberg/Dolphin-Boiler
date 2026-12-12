@@ -41,8 +41,9 @@ from .const import (
     SCHEDULE_DAYS_RANGE_SEPARATOR,
     SHOWER_LABEL_PLURAL,
     SHOWER_LABEL_SINGULAR,
-    SHOWER_TARGET_SUFFIX,
-    TIMER_DAY_SHORT_NAMES,
+    SHOWER_SHORT_LABEL_PLURAL,
+    SHOWER_SHORT_LABEL_SINGULAR,
+    TITLE_TEMP_SEPARATOR,
     VALID_TIMER_DAYS,
 )
 from .coordinator import UpdateCoordinator
@@ -146,12 +147,10 @@ def format_timer_time(raw_time: str) -> str:
 
 
 def format_temperature_display(
-    celsius_temp: int | float | None,
+    celsius_temp: int | float,
     temperature_unit: str = UnitOfTemperature.CELSIUS,
 ) -> str:
     """Format a Celsius temperature in HA's unit using only the degree symbol."""
-    if celsius_temp is None:
-        return f"None{DEGREE_SYMBOL}"
     if temperature_unit == UnitOfTemperature.FAHRENHEIT:
         converted = round(
             TemperatureConverter.convert(
@@ -169,15 +168,14 @@ def format_temperature_display(
     return f"{display_temp}{DEGREE_SYMBOL}"
 
 
-def format_shower_multiplier(count: int | float) -> str:
-    """Format a shower count with the compact multiplier suffix (e.g. '2x', '1.3x')."""
-    return f"{count}{SHOWER_TARGET_SUFFIX}"
-
-
-def format_shower_label(count: int | float) -> str:
-    """Format a shower count with noun and multiplier (e.g. '1.3 Showers (1.3x)')."""
-    noun = SHOWER_LABEL_SINGULAR if count == 1 else SHOWER_LABEL_PLURAL
-    return f"{count} {noun} ({format_shower_multiplier(count)})"
+def format_shower_label(count: int | float, *, short: bool = False) -> str:
+    """Format a shower count with noun (e.g. '1.3 Showers' or '1.3 shwrs')."""
+    noun = (
+        (SHOWER_SHORT_LABEL_SINGULAR if count == 1 else SHOWER_SHORT_LABEL_PLURAL)
+        if short
+        else (SHOWER_LABEL_SINGULAR if count == 1 else SHOWER_LABEL_PLURAL)
+    )
+    return f"{count} {noun}"
 
 
 def _resolve_schedule_degrees_and_showers(
@@ -194,26 +192,6 @@ def _resolve_schedule_degrees_and_showers(
         return degrees, quantity
     showers = shower_table.get_showers(quantity) if shower_table is not None else None
     return quantity, showers
-
-
-def format_schedule_target(
-    quantity: int | None,
-    shower_table: ShowerPortionTable | None = None,
-    *,
-    temperature_unit: str = UnitOfTemperature.CELSIUS,
-) -> str | None:
-    """Format a schedule quantity as showers, or degrees if the table is missing."""
-    degrees, showers = _resolve_schedule_degrees_and_showers(quantity, shower_table)
-    if showers is not None:
-        return format_shower_multiplier(showers)
-    if degrees is not None:
-        return format_temperature_display(degrees, temperature_unit)
-    return None
-
-
-def _short_day_by_index(day_index: int) -> str:
-    """Return the 2-letter abbreviation for a canonical day index."""
-    return TIMER_DAY_SHORT_NAMES[VALID_TIMER_DAYS[day_index]]
 
 
 def _ordered_day_indices(days: Sequence[str]) -> list[int]:
@@ -243,21 +221,24 @@ def _group_consecutive_indices(indices: list[int]) -> list[tuple[int, int]]:
 
 
 def _format_day_run(start_idx: int, end_idx: int) -> str:
-    """Format a contiguous weekday run as a range (3+) or '/'-separated list."""
+    """Format a contiguous weekday run as a range (3+) or ', '-separated list."""
     run_length = end_idx - start_idx + 1
     if run_length >= SCHEDULE_DAYS_RANGE_MIN_LENGTH:
         return (
-            f"{_short_day_by_index(start_idx)}"
+            f"{VALID_TIMER_DAYS[start_idx]}"
             f"{SCHEDULE_DAYS_RANGE_SEPARATOR}"
-            f"{_short_day_by_index(end_idx)}"
+            f"{VALID_TIMER_DAYS[end_idx]}"
         )
     return SCHEDULE_DAYS_LIST_SEPARATOR.join(
-        _short_day_by_index(idx) for idx in range(start_idx, end_idx + 1)
+        VALID_TIMER_DAYS[idx] for idx in range(start_idx, end_idx + 1)
     )
 
 
 def format_schedule_days(days: Sequence[str], *, is_once: bool) -> str:
-    """Format schedule days into a compact 2-letter summary (e.g. 'Su-Th', 'Fr/Sa')."""
+    """Format schedule days into a compact 3-letter summary
+
+    (e.g. 'Sun-Thu', 'Fri, Sat').
+    """
     if is_once:
         return SCHEDULE_DAYS_ONCE
     indices = _ordered_day_indices(days)
@@ -271,6 +252,41 @@ def format_schedule_days(days: Sequence[str], *, is_once: bool) -> str:
     )
 
 
+def format_schedule_summary(
+    timer: Timer,
+    shower_table: ShowerPortionTable | None,
+    *,
+    temperature_unit: str = UnitOfTemperature.CELSIUS,
+    short_showers: bool = False,
+    fallback: str = "",
+) -> str:
+    """Format a schedule summary as '<time> <showers> <days> · <temp>°'."""
+    time_label = format_timer_time(timer.time) if timer.time.strip() else ""
+    degrees, showers = _resolve_schedule_degrees_and_showers(
+        timer.quantity, shower_table
+    )
+    days_label = format_schedule_days(timer.days, is_once=timer.is_once)
+
+    main_parts: list[str] = []
+    if time_label:
+        main_parts.append(time_label)
+    if showers is not None:
+        main_parts.append(format_shower_label(showers, short=short_showers))
+    if days_label:
+        main_parts.append(days_label)
+
+    main_text = " ".join(main_parts)
+    temp_text = (
+        format_temperature_display(degrees, temperature_unit)
+        if degrees is not None
+        else ""
+    )
+
+    if main_text and temp_text:
+        return f"{main_text}{TITLE_TEMP_SEPARATOR}{temp_text}"
+    return main_text or temp_text or fallback
+
+
 def format_timer_label(
     coordinator: UpdateCoordinator,
     device_name: str,
@@ -279,26 +295,15 @@ def format_timer_label(
     include_device: bool,
 ) -> str:
     """Build a human-readable label for a timer dropdown option."""
-    time_label = format_timer_time(timer.time)
     temperature_unit = coordinator.hass.config.units.temperature_unit
     shower_table = coordinator.get_shower_portion_table(device_name)
-    degrees, showers = _resolve_schedule_degrees_and_showers(
-        timer.quantity, shower_table
+    summary = format_schedule_summary(
+        timer,
+        shower_table,
+        temperature_unit=temperature_unit,
+        short_showers=False,
+        fallback="--:--",
     )
-
-    detail_parts: list[str] = []
-    if degrees is not None:
-        detail_parts.append(format_temperature_display(degrees, temperature_unit))
-    if showers is not None:
-        detail_parts.append(format_shower_label(showers))
-    days_label = format_schedule_days(timer.days, is_once=timer.is_once)
-    if days_label:
-        detail_parts.append(days_label)
-
-    details = " ".join(detail_parts)
-    summary = f"{time_label} - {details}" if details else time_label
-    if timer.label:
-        summary = f"{summary} - {timer.label}"
     if include_device:
         return f"{coordinator.get_device_name(device_name)} ({device_name}): {summary}"
     return summary

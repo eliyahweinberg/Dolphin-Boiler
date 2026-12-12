@@ -108,9 +108,9 @@ async def test_switch_registration_unique_ids_and_device_name(
         state = hass.states.get(drop_entity_id(index))
         assert state is not None
         expected_label = (
-            f"1 Shower (1x) - {temp}°"
+            f"{index} Shower · {temp}°"
             if index == 1
-            else f"{index} Showers ({index}x) - {temp}°"
+            else f"{index} Showers · {temp}°"
         )
         assert state.attributes["friendly_name"] in {
             expected_label,
@@ -350,9 +350,9 @@ async def test_switch_missing_data_and_edge_guards(
     coordinator.data[DEVICE_ID_PRIMARY]._targetTemperature = None
     await fixed.async_turn_on()
 
-    # DropSwitch with showerTemperature=None -> name has None, unavailable.
+    # DropSwitch with showerTemperature=None -> name has no temp, unavailable.
     coordinator.data[DEVICE_ID_PRIMARY].showerTemperature = None
-    assert drop.name == "1 Shower (1x) - None°"
+    assert drop.name == "1 Shower"
     assert drop.available is False
     await drop.async_turn_on()
 
@@ -508,12 +508,12 @@ async def test_timer_switch_registration_attributes_and_toggling(
         assert "Timer" not in state1.attributes["friendly_name"]
         assert "Timer" not in state2.attributes["friendly_name"]
         assert state1.attributes["friendly_name"] in {
-            "07:30 - 2.2x Su/Tu",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 2.2x Su/Tu",
+            "07:30 2.2 shwrs Sun, Tue · 45°",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 2.2 shwrs Sun, Tue · 45°",
         }
         assert state2.attributes["friendly_name"] in {
-            "19:45 - 4.7x Once",
-            f"{DEVICE_NICKNAME_PRIMARY} 19:45 - 4.7x Once",
+            "19:45 4.7 shwrs Once · 60°",
+            f"{DEVICE_NICKNAME_PRIMARY} 19:45 4.7 shwrs Once · 60°",
         }
         assert state1.attributes[ATTR_SCHEDULE_ID] == "101"
         assert state1.attributes[ATTR_TIME] == "07:30:00"
@@ -750,13 +750,13 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
         expected_names = {
-            "101": "07:30 - 3.8x Su-Th",
-            "102": "07:30 - 1x Fr/Sa",
-            "103": "07:30 - 3x Daily",
-            "104": "07:30 - 1x Su/Tu/Th",
-            "105": "07:30 - 3x Su-Th/Sa",
-            "106": "07:30 - 1.3x Once",
-            "107": "3.8x Once",
+            "101": "07:30 3.8 shwrs Sun-Thu · 55°",
+            "102": "07:30 1 shwr Fri, Sat · 38°",
+            "103": "07:30 3 shwrs Daily · 50°",
+            "104": "07:30 1 shwr Sun, Tue, Thu · 38°",
+            "105": "07:30 3 shwrs Sun-Thu, Sat · 50°",
+            "106": "07:30 1.3 shwrs Once · 40°",
+            "107": "3.8 shwrs Once · 55°",
         }
         for timer_id, expected_name in expected_names.items():
             state = hass.states.get(_timer_entity_id(timer_id))
@@ -770,7 +770,7 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
             }
 
         # Update device.showerTemperature via coordinator refresh:
-        # 50 becomes 2.7x, 40 becomes 1x.
+        # 50 becomes 2.7 shwrs, 40 becomes 1 shwr.
         fake_dolphin_cloud.set_device_state(
             DEVICE_ID_PRIMARY,
             showerTemperature=[
@@ -790,12 +790,12 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         assert state_105 is not None
         assert state_106 is not None
         assert state_105.attributes["friendly_name"] in {
-            "07:30 - 2.7x Su-Th/Sa",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 2.7x Su-Th/Sa",
+            "07:30 2.7 shwrs Sun-Thu, Sat · 50°",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 2.7 shwrs Sun-Thu, Sat · 50°",
         }
         assert state_106.attributes["friendly_name"] in {
-            "07:30 - 1x Once",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 1x Once",
+            "07:30 1 shwr Once · 40°",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 1 shwr Once · 40°",
         }
 
         # Temporary fallback to degrees when showerTemperature table is unavailable.
@@ -804,10 +804,22 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         await hass.async_block_till_done()
 
         state_101 = hass.states.get(_timer_entity_id("101"))
+        state_102 = hass.states.get(_timer_entity_id("102"))
+        state_103 = hass.states.get(_timer_entity_id("103"))
         assert state_101 is not None
+        assert state_102 is not None
+        assert state_103 is not None
         assert state_101.attributes["friendly_name"] in {
-            "07:30 - 55° Su-Th",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 55° Su-Th",
+            "07:30 Sun-Thu · 55°",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 Sun-Thu · 55°",
+        }
+        assert state_102.attributes["friendly_name"] in {
+            "07:30 1 shwr Fri, Sat",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 1 shwr Fri, Sat",
+        }
+        assert state_103.attributes["friendly_name"] in {
+            "07:30 3 shwrs Daily",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 3 shwrs Daily",
         }
 
         # Fahrenheit unit system converts degree fallback to Fahrenheit with °.
@@ -819,8 +831,8 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         assert state_101_f is not None
         # 55°C == 131°F
         assert state_101_f.attributes["friendly_name"] in {
-            "07:30 - 131° Su-Th",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 - 131° Su-Th",
+            "07:30 Sun-Thu · 131°",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 Sun-Thu · 131°",
         }
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
@@ -851,13 +863,25 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
         assert timer_switch.is_on is False
         assert timer_switch.extra_state_attributes == {}
 
-        # Empty time and missing quantity falls back to timer_id.
+        # Empty time and missing quantity with empty days (is_once=True) shows Once.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="", days=[], quantity=None, label="Ignored"
         )
-        assert timer_switch.name == "999"
+        assert timer_switch.name == "Once"
         assert timer_switch.available is True
         assert timer_switch.is_on is True
+
+        # Whitespace-only time, invalid days (not once), and missing quantity
+        # fall back to timer_id.
+        coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
+            id="999",
+            is_active=True,
+            time="   ",
+            days=["Invalid"],
+            quantity=None,
+            label="Ignored",
+        )
+        assert timer_switch.name == "999"
 
         # Missing quantity with valid time formats time and Once.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
@@ -874,21 +898,21 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="", days=[], quantity=30, label="Timer"
         )
-        assert timer_switch.name == "0x Once"
+        assert timer_switch.name == "0 shwrs Once · 30°"
 
         # 1-digit hour formats cleanly alongside target and Once.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7:30:00", days=[], quantity=30, label=""
         )
-        assert timer_switch.name == "07:30 - 0x Once"
+        assert timer_switch.name == "07:30 0 shwrs Once · 30°"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7:30", days=[], quantity=30, label=""
         )
-        assert timer_switch.name == "07:30 - 0x Once"
+        assert timer_switch.name == "07:30 0 shwrs Once · 30°"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7", days=[], quantity=2, label="Timer"
         )
-        assert timer_switch.name == "7 - 2x Once"
+        assert timer_switch.name == "7 2 shwrs Once · 44°"
 
         # Native API disabled -> unavailable and turn_on/off return early.
         coordinator.native_api = None
@@ -1103,17 +1127,17 @@ async def test_drop_switch_name_fahrenheit_unit_system(
     drop2 = DropSwitch(
         hass=hass, coordinator=coordinator, index=2, device=DEVICE_ID_PRIMARY
     )
-    assert drop1.name == "1 Shower (1x) - 100°"
-    assert drop2.name == "2 Showers (2x) - 111°"
+    assert drop1.name == "1 Shower · 100°"
+    assert drop2.name == "2 Showers · 111°"
 
 
 @pytest.mark.parametrize(
     ("days", "is_once", "expected"),
     [
-        (["fri", "Mon", "mon", "Sun"], False, "Su/Mo/Fr"),
-        (["Sun", "Mon", "Tue", "Thu", "Fri", "Sat"], False, "Su-Tu/Th-Sa"),
+        (["fri", "Mon", "mon", "Sun"], False, "Sun, Mon, Fri"),
+        (["Sun", "Mon", "Tue", "Thu", "Fri", "Sat"], False, "Sun-Tue, Thu-Sat"),
         ([], False, ""),
-        (["Sun", "Funday", "", "Tue", "invalid"], False, "Su/Tu"),
+        (["Sun", "Funday", "", "Tue", "invalid"], False, "Sun, Tue"),
         (["Funday", "invalid"], False, ""),
     ],
 )
