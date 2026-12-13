@@ -36,7 +36,7 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DEVICE_NAME,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
-    ATTR_IS_TARGET_ON_START,
+    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
     ATTR_TARGET_TIME_ONLY,
@@ -1424,7 +1424,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_IS_ONCE: False,
             ATTR_TEMPERATURE: 50,
             ATTR_TRIGGER_THRESHOLD: 0,
-            ATTR_IS_TARGET_ON_START: True,
+            ATTR_PREHEAT_FOR_START_TIME: True,
         }
 
         result = await hass.config_entries.options.async_configure(
@@ -1436,7 +1436,7 @@ class TestOptionsFlowMenuAndTimers:
                 ATTR_IS_ONCE: True,
                 ATTR_TEMPERATURE: 55,
                 ATTR_TRIGGER_THRESHOLD: 4,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
         )
         assert result["type"] is FlowResultType.ABORT
@@ -1463,7 +1463,7 @@ class TestOptionsFlowMenuAndTimers:
                 ATTR_IS_ONCE: False,
                 ATTR_TEMPERATURE: 48,
                 ATTR_TRIGGER_THRESHOLD: 2,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
         )
         assert result_2["type"] is FlowResultType.ABORT
@@ -1507,7 +1507,7 @@ class TestOptionsFlowMenuAndTimers:
                 ATTR_IS_ONCE: False,
                 ATTR_TEMPERATURE: 52,
                 ATTR_TRIGGER_THRESHOLD: 5,
-                ATTR_IS_TARGET_ON_START: True,
+                ATTR_PREHEAT_FOR_START_TIME: True,
             },
         )
         assert result["type"] is FlowResultType.ABORT
@@ -1593,7 +1593,7 @@ class TestOptionsFlowMenuAndTimers:
                 ATTR_IS_ONCE: False,
                 ATTR_TEMPERATURE: 50,
                 ATTR_TRIGGER_THRESHOLD: 3,
-                ATTR_IS_TARGET_ON_START: True,
+                ATTR_PREHEAT_FOR_START_TIME: True,
             },
         )
         assert cross_abort["type"] is FlowResultType.ABORT
@@ -1691,7 +1691,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_IS_ONCE: False,
             ATTR_TEMPERATURE: 50,
             ATTR_TRIGGER_THRESHOLD: 0,
-            ATTR_IS_TARGET_ON_START: True,
+            ATTR_PREHEAT_FOR_START_TIME: True,
         }
 
         # Validation error matrix via async_configure (schema-valid inputs)
@@ -1704,7 +1704,7 @@ class TestOptionsFlowMenuAndTimers:
                     ATTR_IS_ONCE: False,
                     ATTR_TEMPERATURE: 50,
                     ATTR_TRIGGER_THRESHOLD: 4,
-                    ATTR_IS_TARGET_ON_START: True,
+                    ATTR_PREHEAT_FOR_START_TIME: True,
                 },
                 "end_time_required",
             ),
@@ -1717,7 +1717,7 @@ class TestOptionsFlowMenuAndTimers:
                     ATTR_IS_ONCE: False,
                     ATTR_TEMPERATURE: 50,
                     ATTR_TRIGGER_THRESHOLD: 4,
-                    ATTR_IS_TARGET_ON_START: True,
+                    ATTR_PREHEAT_FOR_START_TIME: True,
                 },
                 "same_begin_end_time",
             ),
@@ -1730,7 +1730,7 @@ class TestOptionsFlowMenuAndTimers:
                     ATTR_IS_ONCE: False,
                     ATTR_TEMPERATURE: 50,
                     ATTR_TRIGGER_THRESHOLD: 4,
-                    ATTR_IS_TARGET_ON_START: True,
+                    ATTR_PREHEAT_FOR_START_TIME: True,
                 },
                 "days_required",
             ),
@@ -1765,7 +1765,7 @@ class TestOptionsFlowMenuAndTimers:
                         ATTR_IS_ONCE: False,
                         ATTR_TEMPERATURE: 50,
                         ATTR_TRIGGER_THRESHOLD: 4,
-                        ATTR_IS_TARGET_ON_START: True,
+                        ATTR_PREHEAT_FOR_START_TIME: True,
                     },
                     "invalid_begin_time",
                 ),
@@ -1778,7 +1778,7 @@ class TestOptionsFlowMenuAndTimers:
                         ATTR_IS_ONCE: False,
                         ATTR_TEMPERATURE: 50,
                         ATTR_TRIGGER_THRESHOLD: 4,
-                        ATTR_IS_TARGET_ON_START: True,
+                        ATTR_PREHEAT_FOR_START_TIME: True,
                     },
                     "invalid_end_time",
                 ),
@@ -1791,7 +1791,7 @@ class TestOptionsFlowMenuAndTimers:
                         ATTR_IS_ONCE: False,
                         ATTR_TEMPERATURE: 19,
                         ATTR_TRIGGER_THRESHOLD: 4,
-                        ATTR_IS_TARGET_ON_START: True,
+                        ATTR_PREHEAT_FOR_START_TIME: True,
                     },
                     "invalid_temperature",
                 ),
@@ -1804,7 +1804,7 @@ class TestOptionsFlowMenuAndTimers:
                         ATTR_IS_ONCE: False,
                         ATTR_TEMPERATURE: 50,
                         ATTR_TRIGGER_THRESHOLD: 21,
-                        ATTR_IS_TARGET_ON_START: True,
+                        ATTR_PREHEAT_FOR_START_TIME: True,
                     },
                     "invalid_trigger_threshold",
                 ),
@@ -1828,7 +1828,7 @@ class TestOptionsFlowMenuAndTimers:
                 ATTR_IS_ONCE: False,
                 ATTR_TEMPERATURE: 54,
                 ATTR_TRIGGER_THRESHOLD: 3,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
         )
         assert failed["type"] is FlowResultType.FORM
@@ -1845,7 +1845,7 @@ class TestOptionsFlowMenuAndTimers:
                 ATTR_IS_ONCE: False,
                 ATTR_TEMPERATURE: 54,
                 ATTR_TRIGGER_THRESHOLD: 3,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
         )
         assert updated["type"] is FlowResultType.ABORT
@@ -1875,7 +1875,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_IS_ONCE: True,
             ATTR_TEMPERATURE: 58,
             ATTR_TRIGGER_THRESHOLD: 6,
-            ATTR_IS_TARGET_ON_START: False,
+            ATTR_PREHEAT_FOR_START_TIME: False,
         }
 
         coordinator.data["DEV_001"].fixed_timers.clear()
@@ -1889,7 +1889,7 @@ class TestOptionsFlowMenuAndTimers:
                 ATTR_IS_ONCE: True,
                 ATTR_TEMPERATURE: 58,
                 ATTR_TRIGGER_THRESHOLD: 6,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
         )
         assert disappeared["type"] is FlowResultType.ABORT
@@ -2099,7 +2099,7 @@ class TestOptionsFlowMenuAndTimers:
         defaults = _schema_defaults(details_form["data_schema"])
         assert defaults[ATTR_TARGET_TIME_ONLY] is False
         assert defaults[ATTR_END_TIME] == "07:01:00"
-        assert defaults[ATTR_IS_TARGET_ON_START] is False
+        assert defaults[ATTR_PREHEAT_FOR_START_TIME] is False
 
 
 def test_timer_form_fixed_helpers() -> None:
@@ -2206,3 +2206,10 @@ def test_strings_and_english_translations_in_sync() -> None:
         "schedule_updated",
         "schedule_deleted",
     }
+    for step_id in ("add_fixed_schedule", "edit_fixed_schedule_details"):
+        step_strings = options["step"][step_id]
+        assert step_strings["data"][ATTR_PREHEAT_FOR_START_TIME] == "Preheat for start time"
+        assert (
+            "Preheat for start time"
+            in step_strings["data_description"][ATTR_TARGET_TIME_ONLY]
+        )

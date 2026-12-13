@@ -18,7 +18,7 @@ from .const import (
     ATTR_DEVICE_NAME,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
-    ATTR_IS_TARGET_ON_START,
+    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
     ATTR_TARGET_TIME_ONLY,
@@ -65,7 +65,7 @@ class FixedSchedulePayload(NamedTuple):
     is_once: bool
     temperature: int
     trigger_threshold: int
-    is_target_on_start: bool
+    preheat_for_start_time: bool
 
 
 def _get_available_devices(hass: HomeAssistant) -> list[tuple[UpdateCoordinator, str]]:
@@ -296,13 +296,13 @@ def _validate_schedule_payload(data: Mapping[str, Any]) -> SchedulePayload:
 def _validate_fixed_schedule_window(
     data: Mapping[str, Any], begin_time: str
 ) -> tuple[str, bool]:
-    """Validate target_time_only, end_time, and is_target_on_start."""
+    """Validate target_time_only, end_time, and preheat_for_start_time."""
     target_time_only = _validate_bool(
         data.get(ATTR_TARGET_TIME_ONLY), field_name=ATTR_TARGET_TIME_ONLY
     )
-    is_target_on_start = _validate_bool(
-        data.get(ATTR_IS_TARGET_ON_START),
-        field_name=ATTR_IS_TARGET_ON_START,
+    preheat_for_start_time = _validate_bool(
+        data.get(ATTR_PREHEAT_FOR_START_TIME),
+        field_name=ATTR_PREHEAT_FOR_START_TIME,
         default=True,
     )
     if target_time_only:
@@ -320,7 +320,7 @@ def _validate_fixed_schedule_window(
         raise ServiceValidationError(
             "begin_time and end_time must not be the same minute"
         )
-    return end_time, is_target_on_start
+    return end_time, preheat_for_start_time
 
 
 def _validate_fixed_schedule_payload(
@@ -328,7 +328,7 @@ def _validate_fixed_schedule_payload(
 ) -> FixedSchedulePayload:
     """Validate fixed-temperature schedule fields for set/edit_fixed_schedule."""
     begin_time = _validate_time(data.get(ATTR_BEGIN_TIME))
-    end_time, is_target_on_start = _validate_fixed_schedule_window(data, begin_time)
+    end_time, preheat_for_start_time = _validate_fixed_schedule_window(data, begin_time)
 
     days, is_once = _validate_days_and_once(data)
     temperature = _validate_int_in_range(
@@ -350,7 +350,7 @@ def _validate_fixed_schedule_payload(
         is_once=is_once,
         temperature=temperature,
         trigger_threshold=trigger_threshold,
-        is_target_on_start=is_target_on_start,
+        preheat_for_start_time=preheat_for_start_time,
     )
 
 

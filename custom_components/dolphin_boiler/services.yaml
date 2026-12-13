@@ -163,7 +163,7 @@ set_fixed_schedule:
         time:
     target_time_only:
       name: Target time only
-      description: Heat to target temperature by begin_time using an automatic 1-minute window and target-on-start enabled.
+      description: Heat to target temperature by begin_time using an automatic 1-minute window and Preheat for start time enabled.
       required: false
       default: false
       selector:
@@ -216,8 +216,8 @@ set_fixed_schedule:
           max: 20
           step: 1
           mode: box
-    is_target_on_start:
-      name: Target on start
+    preheat_for_start_time:
+      name: Preheat for start time
       description: Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true).
       required: false
       default: true
@@ -258,7 +258,7 @@ edit_fixed_schedule:
         time:
     target_time_only:
       name: Target time only
-      description: Heat to target temperature by begin_time using an automatic 1-minute window and target-on-start enabled.
+      description: Heat to target temperature by begin_time using an automatic 1-minute window and Preheat for start time enabled.
       required: false
       default: false
       selector:
@@ -311,8 +311,8 @@ edit_fixed_schedule:
           max: 20
           step: 1
           mode: box
-    is_target_on_start:
-      name: Target on start
+    preheat_for_start_time:
+      name: Preheat for start time
       description: Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true).
       required: false
       default: true

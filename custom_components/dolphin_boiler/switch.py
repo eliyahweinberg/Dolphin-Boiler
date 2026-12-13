@@ -24,7 +24,7 @@ from .const import (
     ATTR_DAYS,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
-    ATTR_IS_TARGET_ON_START,
+    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_LABEL,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
@@ -755,6 +755,6 @@ class FixedTemperatureTimerSwitch(_BaseTimerSwitch[FixedTemperatureTimer]):
             ATTR_IS_ONCE: timer.is_once,
             ATTR_TEMPERATURE: timer.temperature,
             ATTR_TRIGGER_THRESHOLD: timer.trigger_threshold,
-            ATTR_IS_TARGET_ON_START: timer.is_target_on_start,
+            ATTR_PREHEAT_FOR_START_TIME: timer.is_target_on_start,
             ATTR_LABEL: timer.label,
         }

@@ -30,7 +30,7 @@ from .const import (
     ATTR_DEVICE_NAME,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
-    ATTR_IS_TARGET_ON_START,
+    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
     ATTR_TARGET_TIME_ONLY,
@@ -104,7 +104,7 @@ class ValidatedFixedTimerInput(NamedTuple):
     is_once: bool
     temperature: int
     trigger_threshold: int
-    is_target_on_start: bool
+    preheat_for_start_time: bool
 
 
 @dataclass
@@ -163,7 +163,7 @@ class FixedTimerFormDefaults:
     is_once: bool
     temperature: Any
     trigger_threshold: Any
-    is_target_on_start: bool
+    preheat_for_start_time: bool
 
     @classmethod
     def default(cls) -> FixedTimerFormDefaults:
@@ -176,7 +176,7 @@ class FixedTimerFormDefaults:
             is_once=False,
             temperature=_DEFAULT_FIXED_TEMPERATURE,
             trigger_threshold=MIN_TRIGGER_THRESHOLD,
-            is_target_on_start=True,
+            preheat_for_start_time=True,
         )
 
     @classmethod
@@ -207,7 +207,7 @@ class FixedTimerFormDefaults:
                 if parsed_threshold is not None
                 else MIN_TRIGGER_THRESHOLD
             ),
-            is_target_on_start=timer.is_target_on_start,
+            preheat_for_start_time=timer.is_target_on_start,
         )
 
     def with_user_input(
@@ -231,7 +231,9 @@ class FixedTimerFormDefaults:
             trigger_threshold=user_input.get(
                 ATTR_TRIGGER_THRESHOLD, self.trigger_threshold
             ),
-            is_target_on_start=bool(user_input.get(ATTR_IS_TARGET_ON_START, True)),
+            preheat_for_start_time=bool(
+                user_input.get(ATTR_PREHEAT_FOR_START_TIME, True)
+            ),
         )
 
 
@@ -646,7 +648,7 @@ def validate_timer_input(
 def _validate_fixed_timer_window(
     user_input: Mapping[str, Any], begin_time: str
 ) -> tuple[str, bool] | str:
-    """Validate target_time_only, end_time, and is_target_on_start for fixed timers."""
+    """Validate target_time_only, end_time, and preheat_for_start_time for fixed timers."""
     if bool(user_input.get(ATTR_TARGET_TIME_ONLY, False)):
         return add_one_minute(begin_time), True
 
@@ -664,7 +666,7 @@ def _validate_fixed_timer_window(
         and begin_parts[:2] == end_parts[:2]
     ):
         return "same_begin_end_time"
-    return validated_end, bool(user_input.get(ATTR_IS_TARGET_ON_START, True))
+    return validated_end, bool(user_input.get(ATTR_PREHEAT_FOR_START_TIME, True))
 
 
 def validate_fixed_timer_input(
@@ -678,7 +680,7 @@ def validate_fixed_timer_input(
     window_result = _validate_fixed_timer_window(user_input, begin_time)
     if isinstance(window_result, str):
         return window_result
-    end_time, is_target_on_start = window_result
+    end_time, preheat_for_start_time = window_result
 
     days_result = _validate_days_and_once(user_input)
     if isinstance(days_result, str):
@@ -706,7 +708,7 @@ def validate_fixed_timer_input(
         is_once,
         temperature,
         trigger_threshold,
-        is_target_on_start,
+        preheat_for_start_time,
     )
 
 
@@ -805,7 +807,7 @@ def build_fixed_timer_fields_schema(
             )
         ),
         vol.Optional(
-            ATTR_IS_TARGET_ON_START, default=defaults.is_target_on_start
+            ATTR_PREHEAT_FOR_START_TIME, default=defaults.preheat_for_start_time
         ): BooleanSelector(),
     }
 

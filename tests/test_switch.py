@@ -44,7 +44,7 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DAYS,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
-    ATTR_IS_TARGET_ON_START,
+    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_LABEL,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
@@ -1433,7 +1433,7 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
         assert s1.attributes[ATTR_IS_ONCE] is False
         assert s1.attributes[ATTR_TEMPERATURE] == 50
         assert s1.attributes[ATTR_TRIGGER_THRESHOLD] == 4
-        assert s1.attributes[ATTR_IS_TARGET_ON_START] is True
+        assert s1.attributes[ATTR_PREHEAT_FOR_START_TIME] is True
         assert s1.attributes[ATTR_LABEL] == "RangeDaily"
 
         # Fahrenheit unit conversion

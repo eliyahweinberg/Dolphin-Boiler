@@ -34,7 +34,7 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DEVICE_NAME,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
-    ATTR_IS_TARGET_ON_START,
+    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
     ATTR_TARGET_TIME_ONLY,
@@ -970,6 +970,8 @@ def test_services_yaml_and_translations_quantity_metadata() -> None:
             yaml_fields["trigger_threshold"]["selector"]["number"]["max"]
             == MAX_TRIGGER_THRESHOLD
         )
+        assert yaml_fields[ATTR_PREHEAT_FOR_START_TIME]["name"] == "Preheat for start time"
+        assert "Preheat for start time" in yaml_fields["target_time_only"]["description"]
         for field_name in yaml_fields:
             assert (
                 yaml_fields[field_name]["name"]
@@ -1042,7 +1044,7 @@ async def test_fixed_schedule_services_end_to_end(
                 ATTR_IS_ONCE: False,
                 ATTR_TEMPERATURE: MIN_TEMP,
                 ATTR_TRIGGER_THRESHOLD: MIN_TRIGGER_THRESHOLD,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
             blocking=True,
         )
@@ -1078,7 +1080,7 @@ async def test_fixed_schedule_services_end_to_end(
                 ATTR_IS_ONCE: True,
                 ATTR_TEMPERATURE: MAX_TEMP,
                 ATTR_TRIGGER_THRESHOLD: MAX_TRIGGER_THRESHOLD,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
             blocking=True,
         )
@@ -1105,7 +1107,7 @@ async def test_fixed_schedule_services_end_to_end(
                 ATTR_IS_ONCE: False,
                 ATTR_TEMPERATURE: 55,
                 ATTR_TRIGGER_THRESHOLD: 3,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
             blocking=True,
         )
@@ -1335,7 +1337,7 @@ async def test_fixed_schedule_multi_device_and_api_failures(
             ATTR_DAYS: ["Sun"],
             ATTR_TEMPERATURE: 50,
             ATTR_TRIGGER_THRESHOLD: 4,
-            ATTR_IS_TARGET_ON_START: "yes",
+            ATTR_PREHEAT_FOR_START_TIME: "yes",
         },
         {
             ATTR_BEGIN_TIME: "07:00",
@@ -1550,11 +1552,11 @@ async def test_fixed_schedule_non_ascii_digits_raise_validation_error(
         await hass.async_block_till_done()
 
 
-async def test_fixed_schedule_is_target_on_start_defaults_true_and_allows_false(
+async def test_fixed_schedule_preheat_for_start_time_defaults_true_and_allows_false(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """is_target_on_start defaults to True when omitted and allows explicit False."""
+    """preheat_for_start_time defaults to True when omitted and allows explicit False."""
     entry = await _setup_entry(
         hass,
         fake_dolphin_cloud,
@@ -1565,7 +1567,7 @@ async def test_fixed_schedule_is_target_on_start_defaults_true_and_allows_false(
         fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
 
-        # Omitted is_target_on_start -> defaults to True ("1").
+        # Omitted preheat_for_start_time -> defaults to True ("1").
         await hass.services.async_call(
             DOMAIN,
             SERVICE_SET_FIXED_SCHEDULE,
@@ -1589,7 +1591,7 @@ async def test_fixed_schedule_is_target_on_start_defaults_true_and_allows_false(
                 ATTR_IS_ONCE: True,
                 ATTR_TEMPERATURE: 50,
                 ATTR_TRIGGER_THRESHOLD: 4,
-                ATTR_IS_TARGET_ON_START: False,
+                ATTR_PREHEAT_FOR_START_TIME: False,
             },
             blocking=True,
         )
