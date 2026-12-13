@@ -25,20 +25,32 @@ from pytest_homeassistant_custom_component.common import (
 from custom_components.dolphin_boiler import async_setup_entry, async_unload_entry
 from custom_components.dolphin_boiler.API.dolphin import Dolphin
 from custom_components.dolphin_boiler.API.dolphin_native import (
+    ENDPOINT_GET_FIXED_TIMERS,
+    ENDPOINT_GET_SETTINGS,
     ENDPOINT_GET_TIMERS,
     ENDPOINT_LOGIN,
     DolphinNative,
 )
-from custom_components.dolphin_boiler.API.models import Device, Timer, User
+from custom_components.dolphin_boiler.API.models import (
+    Device,
+    FixedTemperatureTimer,
+    Timer,
+    User,
+)
 from custom_components.dolphin_boiler.const import (
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
+    FIXED_SCHEDULE_UNIQUE_ID_MARKER,
+    FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
     LEGACY_TIMER_UNIQUE_ID_MARKER,
     SCHEDULE_UNIQUE_ID_MARKER,
+    SERVICE_DELETE_FIXED_SCHEDULE,
     SERVICE_DELETE_SCHEDULE,
+    SERVICE_EDIT_FIXED_SCHEDULE,
     SERVICE_EDIT_SCHEDULE,
+    SERVICE_SET_FIXED_SCHEDULE,
     SERVICE_SET_SCHEDULE,
     UPDATE_INTERVAL,
 )
@@ -86,6 +98,44 @@ def _sample_timer_dict(
         "quantity": quantity,
         "label": label,
     }
+
+
+def _sample_fixed_timer_dict(
+    timer_id: str = "201",
+    *,
+    is_active: str = "1",
+    begin_time: str = "07:00",
+    end_time: str = "08:30",
+    day: str = "Sun,Tue",
+    is_once: str = "0",
+    is_target_on_start: str = "1",
+    trigger_threshold: str = "4",
+    temperature: str = "52",
+    label: str = "Fixed",
+) -> dict[str, Any]:
+    """Build a canonical /API/getFixedTemperatureTimers.php item dict."""
+    return {
+        "ID": timer_id,
+        "isActive": is_active,
+        "beginTime": begin_time,
+        "endTime": end_time,
+        "day": day,
+        "isOnce": is_once,
+        "isTargetOnStart": is_target_on_start,
+        "triggerThreshold": trigger_threshold,
+        "temperature": temperature,
+        "label": label,
+    }
+
+
+_ALL_SCHEDULE_SERVICES = (
+    SERVICE_SET_SCHEDULE,
+    SERVICE_EDIT_SCHEDULE,
+    SERVICE_DELETE_SCHEDULE,
+    SERVICE_SET_FIXED_SCHEDULE,
+    SERVICE_EDIT_FIXED_SCHEDULE,
+    SERVICE_DELETE_FIXED_SCHEDULE,
+)
 
 
 class TestSetupAndUnloadLifecycle:
@@ -149,11 +199,7 @@ class TestSetupAndUnloadLifecycle:
         assert API_ENDPOINTS["get_devices"] in paths
         assert API_ENDPOINTS["get_main_screen_data"] in paths
         assert API_ENDPOINTS["is_energy_meter"] in paths
-        for svc in (
-            SERVICE_SET_SCHEDULE,
-            SERVICE_EDIT_SCHEDULE,
-            SERVICE_DELETE_SCHEDULE,
-        ):
+        for svc in _ALL_SCHEDULE_SERVICES:
             assert hass.services.has_service(DOMAIN, svc)
 
         # Unload cleans up hass.data without closing HA's shared ClientSession
@@ -163,11 +209,7 @@ class TestSetupAndUnloadLifecycle:
         assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
         assert not shared_session.closed
         assert DOMAIN not in hass.data
-        for svc in (
-            SERVICE_SET_SCHEDULE,
-            SERVICE_EDIT_SCHEDULE,
-            SERVICE_DELETE_SCHEDULE,
-        ):
+        for svc in _ALL_SCHEDULE_SERVICES:
             assert not hass.services.has_service(DOMAIN, svc)
 
     @pytest.mark.parametrize(
@@ -345,22 +387,14 @@ class TestSetupAndUnloadLifecycle:
         await hass.async_block_till_done()
         assert DOMAIN in hass.data
         assert list(hass.data[DOMAIN].keys()) == [entry_two.entry_id]
-        for svc in (
-            SERVICE_SET_SCHEDULE,
-            SERVICE_EDIT_SCHEDULE,
-            SERVICE_DELETE_SCHEDULE,
-        ):
+        for svc in _ALL_SCHEDULE_SERVICES:
             assert hass.services.has_service(DOMAIN, svc)
 
         # Unload second entry — domain key and services are removed completely
         assert await hass.config_entries.async_unload(entry_two.entry_id)
         await hass.async_block_till_done()
         assert DOMAIN not in hass.data
-        for svc in (
-            SERVICE_SET_SCHEDULE,
-            SERVICE_EDIT_SCHEDULE,
-            SERVICE_DELETE_SCHEDULE,
-        ):
+        for svc in _ALL_SCHEDULE_SERVICES:
             assert not hass.services.has_service(DOMAIN, svc)
 
     async def test_unload_entry_returns_false_when_platforms_fail_unload(
@@ -413,6 +447,28 @@ class TestSetupAndUnloadLifecycle:
             config_entry=mock_config_entry,
             suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_102",
         )
+        stale_fixed_schedule = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            (
+                f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+                f"{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201"
+            ),
+            config_entry=mock_config_entry,
+            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_201",
+        )
+        stale_mode_switch = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            (
+                f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+                f"{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+            ),
+            config_entry=mock_config_entry,
+            suggested_object_id=(
+                f"{DEVICE_ID_PRIMARY.lower()}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+            ),
+        )
         other_entry_schedule = ent_reg.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
@@ -456,6 +512,8 @@ class TestSetupAndUnloadLifecycle:
 
         assert ent_reg.async_get(stale_schedule.entity_id) is None
         assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
+        assert ent_reg.async_get(stale_fixed_schedule.entity_id) is None
+        assert ent_reg.async_get(stale_mode_switch.entity_id) is None
         assert ent_reg.async_get(other_entry_schedule.entity_id) is not None
         assert ent_reg.async_get(other_entry_legacy_timer.entity_id) is not None
         for suffix, original_entry in preserved_switches.items():
@@ -491,6 +549,10 @@ class TestSetupAndUnloadLifecycle:
         )
 
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
         fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
             (
@@ -588,6 +650,28 @@ class TestSetupAndUnloadLifecycle:
             config_entry=entry,
             suggested_object_id=f"{device_name.lower()}_timer_102",
         )
+        stale_fixed_schedule = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            (
+                f"{Platform.SWITCH}.{device_name.lower()}"
+                f"{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201"
+            ),
+            config_entry=entry,
+            suggested_object_id=f"{device_name.lower()}_fixed_schedule_201",
+        )
+        stale_mode_switch = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            (
+                f"{Platform.SWITCH}.{device_name.lower()}"
+                f"{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+            ),
+            config_entry=entry,
+            suggested_object_id=(
+                f"{device_name.lower()}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+            ),
+        )
         preserved_switches = {
             suffix: ent_reg.async_get_or_create(
                 Platform.SWITCH,
@@ -605,6 +689,8 @@ class TestSetupAndUnloadLifecycle:
 
         assert ent_reg.async_get(stale_schedule.entity_id) is None
         assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
+        assert ent_reg.async_get(stale_fixed_schedule.entity_id) is None
+        assert ent_reg.async_get(stale_mode_switch.entity_id) is None
         for suffix, original_entry in preserved_switches.items():
             current_entry = ent_reg.async_get(original_entry.entity_id)
             assert current_entry is not None, f"Missing preserved switch {suffix}"
@@ -675,6 +761,10 @@ class TestSetupAndUnloadLifecycle:
         assert initial_coordinator.native_api_enabled is False
 
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
         fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
             (200, json.dumps([_sample_timer_dict("101")])),
@@ -886,6 +976,10 @@ class TestUpdateCoordinator:
 
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
         fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
             (
                 200,
@@ -957,6 +1051,9 @@ class TestUpdateCoordinator:
             label="Morning",
         )
         native_api = MagicMock(spec=DolphinNative)
+        native_api.get_settings = AsyncMock(
+            return_value={"isFixedTemperatureEnabled": "0"}
+        )
         native_api.get_timers = AsyncMock(side_effect=[[timer], None])
 
         coordinator = UpdateCoordinator(
@@ -1014,6 +1111,9 @@ class TestUpdateCoordinator:
             label="Morning",
         )
         native_api = MagicMock(spec=DolphinNative)
+        native_api.get_settings = AsyncMock(
+            return_value={"isFixedTemperatureEnabled": "0"}
+        )
         native_api.get_timers = AsyncMock(
             side_effect=[None, [timer], RuntimeError("unexpected timer crash")]
         )
@@ -1058,6 +1158,9 @@ class TestUpdateCoordinator:
             side_effect=lambda _u: {DEVICE_ID_PRIMARY: Device(make_main_screen_data())}
         )
         native_api = MagicMock(spec=DolphinNative)
+        native_api.get_settings = AsyncMock(
+            return_value={"isFixedTemperatureEnabled": "0"}
+        )
         native_api.get_timers = AsyncMock(
             side_effect=[RuntimeError("initial crash"), []]
         )
@@ -1075,3 +1178,255 @@ class TestUpdateCoordinator:
         second_devices = await coordinator._async_update_data()
         assert second_devices[DEVICE_ID_PRIMARY].timers == {}
         assert DEVICE_ID_PRIMARY in coordinator.timers_synced
+
+    async def test_settings_fetch_and_active_mode_branching(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_fixed_mode_branching",
+        )
+        entry.add_to_hass(hass)
+
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS,
+            (200, json.dumps([_sample_fixed_timer_dict("201")])),
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (200, json.dumps([_sample_timer_dict("101")])),
+        )
+
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        device = coordinator.data[DEVICE_ID_PRIMARY]
+        assert coordinator.settings_synced == {DEVICE_ID_PRIMARY}
+        assert coordinator.timers_synced == {DEVICE_ID_PRIMARY}
+        assert device.is_fixed_temperature_enabled is True
+        assert list(device.fixed_timers.keys()) == ["201"]
+        assert device.timers == {}
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_FIXED_TIMERS)) == 1
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+
+        # Switching to regular mode fetches get_timers and clears fixed_timers.
+        fake_dolphin_cloud.clear_calls()
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        device = coordinator.data[DEVICE_ID_PRIMARY]
+        assert device.is_fixed_temperature_enabled is False
+        assert list(device.timers.keys()) == ["101"]
+        assert device.fixed_timers == {}
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)) == 1
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_FIXED_TIMERS) == []
+
+        # Switching back to fixed mode fetches get_fixed_timers and clears timers.
+        fake_dolphin_cloud.clear_calls()
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        device = coordinator.data[DEVICE_ID_PRIMARY]
+        assert device.is_fixed_temperature_enabled is True
+        assert list(device.fixed_timers.keys()) == ["201"]
+        assert device.timers == {}
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_FIXED_TIMERS)) == 1
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_settings_and_fixed_timers_failure_preserve_previous_state(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+        dolphin.update = AsyncMock(
+            side_effect=lambda _u: {DEVICE_ID_PRIMARY: Device(make_main_screen_data())}
+        )
+        fixed_timer = FixedTemperatureTimer(
+            id="201",
+            is_active=True,
+            begin_time="07:00",
+            end_time="08:30",
+            days=["Sun", "Tue"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=4,
+            temperature=52,
+            label="Fixed",
+        )
+        native_api = MagicMock(spec=DolphinNative)
+        native_api.get_settings = AsyncMock(
+            side_effect=[
+                None,
+                {"isFixedTemperatureEnabled": "1"},
+                RuntimeError("settings crash"),
+                None,
+            ]
+        )
+        native_api.get_timers = AsyncMock(return_value=[])
+        native_api.get_fixed_timers = AsyncMock(
+            side_effect=[[fixed_timer], None, None]
+        )
+
+        coordinator = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+
+        # 1. Initial get_settings failure skips settings_synced and leaves mode False.
+        with caplog.at_level(logging.WARNING):
+            first = await coordinator._async_update_data()
+        assert first[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is False
+        assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
+        assert f"Failed to fetch settings for device {DEVICE_ID_PRIMARY}" in caplog.text
+        coordinator.async_set_updated_data(first)
+
+        # 2. Settings succeed with fixed mode -> populates fixed_timers & syncs both.
+        second = await coordinator._async_update_data()
+        assert second[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is True
+        assert second[DEVICE_ID_PRIMARY].fixed_timers == {"201": fixed_timer}
+        assert second[DEVICE_ID_PRIMARY].timers == {}
+        assert DEVICE_ID_PRIMARY in coordinator.settings_synced
+        assert DEVICE_ID_PRIMARY in coordinator.timers_synced
+        coordinator.async_set_updated_data(second)
+
+        # 3. Settings raise exception + get_fixed_timers returns None:
+        #    preserves is_fixed_temperature_enabled=True and previous fixed_timers.
+        coordinator.settings_synced.clear()
+        coordinator.timers_synced.clear()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            third = await coordinator._async_update_data()
+        assert third[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is True
+        assert third[DEVICE_ID_PRIMARY].fixed_timers == {"201": fixed_timer}
+        assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+        assert "settings crash" in caplog.text
+        coordinator.async_set_updated_data(third)
+
+        # 4. Also verify timers from previous state are preserved if populated
+        #    when fresh Device instances are returned and timer fetch fails.
+        regular_timer = Timer(
+            id="101", is_active=True, time="07:00:00", days=["Sun"], quantity=40
+        )
+        third[DEVICE_ID_PRIMARY].timers = {"101": regular_timer}
+        fourth = await coordinator._async_update_data()
+        assert fourth[DEVICE_ID_PRIMARY].fixed_timers == {"201": fixed_timer}
+        assert fourth[DEVICE_ID_PRIMARY].timers == {"101": regular_timer}
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+
+    async def test_get_settings_failure_on_startup_skips_timers_keeps_fixed_entities(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Startup get_settings failure skips timers and keeps fixed entities."""
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_settings_fail_startup",
+        )
+        entry.add_to_hass(hass)
+
+        ent_reg = er.async_get(hass)
+        existing_fixed = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_201",
+            config_entry=entry,
+            suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_201",
+        )
+
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_SETTINGS, (500, HTML_ERROR_BODY))
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
+
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)) == 0
+        assert ent_reg.async_get(existing_fixed.entity_id) is not None
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_get_settings_missing_key_and_int_bool_values(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Missing key skips sync; int 1 and bool True enable fixed mode."""
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+        dolphin.update = AsyncMock(
+            side_effect=lambda _u: {DEVICE_ID_PRIMARY: Device(make_main_screen_data())}
+        )
+        native_api = MagicMock(spec=DolphinNative)
+        native_api.get_settings = AsyncMock(
+            side_effect=[
+                {},
+                {"isFixedTemperatureEnabled": 1},
+                {"isFixedTemperatureEnabled": True},
+            ]
+        )
+        native_api.get_timers = AsyncMock(return_value=[])
+        native_api.get_fixed_timers = AsyncMock(return_value=[])
+
+        coordinator = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+
+        # 1. Empty dict {} (missing key) logs warning and skips sync/get_timers.
+        with caplog.at_level(logging.WARNING):
+            first = await coordinator._async_update_data()
+        assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+        assert first[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is False
+        native_api.get_timers.assert_not_awaited()
+        native_api.get_fixed_timers.assert_not_awaited()
+        assert f"Failed to fetch settings for device {DEVICE_ID_PRIMARY}" in caplog.text
+
+        # 2. Integer 1 enables fixed mode and syncs.
+        second = await coordinator._async_update_data()
+        assert DEVICE_ID_PRIMARY in coordinator.settings_synced
+        assert DEVICE_ID_PRIMARY in coordinator.timers_synced
+        assert second[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is True
+
+        # 3. Boolean True enables fixed mode and syncs.
+        coordinator.settings_synced.clear()
+        coordinator.timers_synced.clear()
+        third = await coordinator._async_update_data()
+        assert DEVICE_ID_PRIMARY in coordinator.settings_synced
+        assert DEVICE_ID_PRIMARY in coordinator.timers_synced
+        assert third[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is True

@@ -18,9 +18,9 @@ from .const import (
     CONF_USERNAME,
     DOMAIN,
     DROP_SWITCH_COUNT,
-    LEGACY_TIMER_UNIQUE_ID_MARKER,
+    FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
     PLATFORMS,
-    SCHEDULE_UNIQUE_ID_MARKER,
+    TIMER_UNIQUE_ID_MARKERS,
 )
 from .coordinator import UpdateCoordinator
 from .services import async_register_services, async_unregister_services
@@ -35,12 +35,12 @@ _NON_TIMER_SWITCH_SUFFIXES = (
 def _is_timer_switch_unique_id(
     unique_id: str, timer_prefixes: tuple[str, ...]
 ) -> bool:
-    """Return True if a switch entity unique_id identifies a TimerSwitch."""
+    """Return True if a switch entity unique_id identifies a native-API switch."""
     if timer_prefixes:
         return unique_id.startswith(timer_prefixes)
     return (
-        SCHEDULE_UNIQUE_ID_MARKER in unique_id
-        or LEGACY_TIMER_UNIQUE_ID_MARKER in unique_id
+        any(marker in unique_id for marker in TIMER_UNIQUE_ID_MARKERS)
+        or unique_id.endswith(FIXED_TEMP_SCHEDULE_MODE_SUFFIX)
     ) and not unique_id.endswith(_NON_TIMER_SWITCH_SUFFIXES)
 
 
@@ -83,12 +83,19 @@ def _remove_stale_timer_entities(
     entry: ConfigEntry,
     coordinator: UpdateCoordinator,
 ) -> None:
-    """Remove orphaned TimerSwitch registry entries when native API is disabled."""
+    """Remove orphaned native-API switch registry entries when disabled."""
     ent_reg = er.async_get(hass)
-    timer_prefixes = tuple(
-        f"{Platform.SWITCH}.{dev.lower()}{marker}"
-        for dev in (coordinator.data or ())
-        for marker in (SCHEDULE_UNIQUE_ID_MARKER, LEGACY_TIMER_UNIQUE_ID_MARKER)
+    devices = tuple(coordinator.data or ())
+    timer_prefixes = (
+        *(
+            f"{Platform.SWITCH}.{dev.lower()}{marker}"
+            for dev in devices
+            for marker in TIMER_UNIQUE_ID_MARKERS
+        ),
+        *(
+            f"{Platform.SWITCH}.{dev.lower()}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+            for dev in devices
+        ),
     )
     for ent_entry in list(
         er.async_entries_for_config_entry(ent_reg, entry.entry_id)

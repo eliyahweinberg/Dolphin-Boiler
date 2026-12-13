@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import socket
+from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
 
@@ -13,7 +14,7 @@ import aiohttp
 from aiohttp.hdrs import METH_POST
 from yarl import URL
 
-from .models import Timer
+from .models import FixedTemperatureTimer, Timer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,11 +35,20 @@ PARAM_IS_ONCE = "isOnce"
 PARAM_QUANTITY = "quantity"
 PARAM_TIME = "time"
 PARAM_ID = "ID"
+PARAM_APP_VERSION = "appVersion"
+PARAM_BEGIN_TIME = "beginTime"
+PARAM_END_TIME = "endTime"
+PARAM_IS_TARGET_ON_START = "isTargetOnStart"
+PARAM_IS_TEMPERATURE_REDUCTION = "isTemperatureReduction"
+PARAM_MAX_SHOWERS = "maxShowers"
+PARAM_TEMPERATURE = "temperature"
+PARAM_TRIGGER_THRESHOLD = "triggerThreshold"
 
 RESPONSE_KEY_ERROR = "Error"
 RESPONSE_KEY_SUCCESS = "Success"
 RESPONSE_KEY_SESSION_TOKEN = "sessionToken"
 
+DEFAULT_APP_VERSION = "3.6"
 DEFAULT_LANGUAGE = "english"
 DEFAULT_PLATFORM = "ios"
 RESPONSE_SUCCESS_DONE = "done"
@@ -50,26 +60,66 @@ TIME_SECONDS_SUFFIX = ":00"
 DAY_SEPARATOR = ","
 
 ENDPOINT_LOGIN = f"{NATIVE_API_BASE_PATH}/login.php"
+ENDPOINT_GET_SETTINGS = f"{NATIVE_API_BASE_PATH}/getSettings.php"
+ENDPOINT_ENABLE_FIXED_TEMPERATURE = (
+    f"{NATIVE_API_BASE_PATH}/enableFixedTemperature.php"
+)
+ENDPOINT_DISABLE_FIXED_TEMPERATURE = (
+    f"{NATIVE_API_BASE_PATH}/disableFixedTemperature.php"
+)
 ENDPOINT_GET_TIMERS = f"{NATIVE_API_BASE_PATH}/getTimers.php"
 ENDPOINT_ENABLE_TIMER = f"{NATIVE_API_BASE_PATH}/enableTimer.php"
 ENDPOINT_DISABLE_TIMER = f"{NATIVE_API_BASE_PATH}/disableTimer.php"
 ENDPOINT_SET_TIMER = f"{NATIVE_API_BASE_PATH}/setTimer.php"
 ENDPOINT_EDIT_TIMER = f"{NATIVE_API_BASE_PATH}/editTimer.php"
 ENDPOINT_DELETE_TIMER = f"{NATIVE_API_BASE_PATH}/deleteTimer.php"
+ENDPOINT_GET_FIXED_TIMERS = (
+    f"{NATIVE_API_BASE_PATH}/getFixedTemperatureTimers.php"
+)
+ENDPOINT_SET_FIXED_TIMER = f"{NATIVE_API_BASE_PATH}/setFixedTemperatureTimer.php"
+ENDPOINT_EDIT_FIXED_TIMER = (
+    f"{NATIVE_API_BASE_PATH}/editFixedTemperatureTimer.php"
+)
+ENDPOINT_DELETE_FIXED_TIMER = (
+    f"{NATIVE_API_BASE_PATH}/deleteFixedTemperatureTimer.php"
+)
+ENDPOINT_ENABLE_FIXED_TIMER = (
+    f"{NATIVE_API_BASE_PATH}/enableFixedTemperatureTimer.php"
+)
+ENDPOINT_DISABLE_FIXED_TIMER = (
+    f"{NATIVE_API_BASE_PATH}/disableFixedTemperatureTimer.php"
+)
 
 _HTTP_AUTH_ERROR = object()
 
 
-def _normalize_time(time_str: str) -> str:
-    """Normalize H:MM / HH:MM / H:MM:SS time strings to HH:MM:SS."""
+def _split_time_parts(time_str: str) -> tuple[str, list[str]]:
+    """Strip time_str, split on ':', and zero-pad numeric hour/minute parts."""
     cleaned = time_str.strip()
     parts = cleaned.split(TIME_SEPARATOR)
-    if len(parts) in (2, 3) and parts[0].isdigit():
-        parts[0] = parts[0].zfill(2)
+    if len(parts) in (2, 3):
+        if parts[0].isdigit():
+            parts[0] = parts[0].zfill(2)
+        if parts[1].isdigit():
+            parts[1] = parts[1].zfill(2)
+    return cleaned, parts
+
+
+def _normalize_time(time_str: str) -> str:
+    """Normalize H:MM / HH:MM / H:MM:SS time strings to HH:MM:SS."""
+    cleaned, parts = _split_time_parts(time_str)
     if len(parts) == 2:
         return f"{TIME_SEPARATOR.join(parts)}{TIME_SECONDS_SUFFIX}"
     if len(parts) == 3:
         return TIME_SEPARATOR.join(parts)
+    return cleaned
+
+
+def _normalize_hhmm(time_str: str) -> str:
+    """Normalize H:MM / HH:MM / HH:MM:SS time strings to HH:MM."""
+    cleaned, parts = _split_time_parts(time_str)
+    if len(parts) in (2, 3):
+        return f"{parts[0]}{TIME_SEPARATOR}{parts[1]}"
     return cleaned
 
 
@@ -261,6 +311,45 @@ class DolphinNative:
         response = await self._authed_request(uri, data)
         return _is_success(response)
 
+    async def _post_device_command(self, uri: str, device_name: str) -> bool:
+        """Send a device-scoped command expecting Success == 'done'."""
+        return await self._post_success(uri, {PARAM_DEVICE_NAME: device_name})
+
+    async def _post_timer_id_command(
+        self,
+        uri: str,
+        timer_id: str,
+        extra_data: dict[str, str] | None = None,
+    ) -> bool:
+        """Send a timer-ID command expecting Success == 'done'."""
+        payload: dict[str, str] = {PARAM_ID: str(timer_id)}
+        if extra_data:
+            payload.update(extra_data)
+        return await self._post_success(uri, payload)
+
+    @staticmethod
+    def _format_api_bool(value: bool) -> str:
+        """Format a boolean as the Dolphin API '1'/'0' string flag."""
+        return API_BOOL_TRUE if value else API_BOOL_FALSE
+
+    def _build_common_timer_payload(
+        self,
+        device_name: str,
+        days: list[str],
+        is_once: bool,
+    ) -> dict[str, str]:
+        """Build common timer payload fields shared by regular and fixed timers."""
+        return {
+            PARAM_DEVICE_NAME: device_name,
+            PARAM_EMAIL: self.email,
+            PARAM_DAY: (
+                ""
+                if is_once
+                else DAY_SEPARATOR.join(d.strip() for d in days if d.strip())
+            ),
+            PARAM_IS_ONCE: self._format_api_bool(is_once),
+        }
+
     def _build_timer_payload(
         self,
         device_name: str,
@@ -270,50 +359,96 @@ class DolphinNative:
         quantity: int,
     ) -> dict[str, str]:
         return {
-            PARAM_DEVICE_NAME: device_name,
-            PARAM_EMAIL: self.email,
-            PARAM_DAY: (
-                ""
-                if is_once
-                else DAY_SEPARATOR.join(d.strip() for d in days if d.strip())
-            ),
-            PARAM_IS_ONCE: API_BOOL_TRUE if is_once else API_BOOL_FALSE,
+            **self._build_common_timer_payload(device_name, days, is_once),
             PARAM_QUANTITY: str(quantity),
             PARAM_TIME: _normalize_time(time),
         }
 
-    async def get_timers(self, device_name: str) -> list[Timer] | None:
-        """Fetch and parse all timers for a device, or None on failure."""
+    def _build_fixed_timer_payload(
+        self,
+        device_name: str,
+        begin_time: str,
+        end_time: str,
+        days: list[str],
+        is_once: bool,
+        temperature: int,
+        trigger_threshold: int,
+        is_target_on_start: bool,
+    ) -> dict[str, str]:
+        return {
+            **self._build_common_timer_payload(device_name, days, is_once),
+            PARAM_APP_VERSION: DEFAULT_APP_VERSION,
+            PARAM_BEGIN_TIME: _normalize_hhmm(begin_time),
+            PARAM_END_TIME: _normalize_hhmm(end_time),
+            PARAM_IS_TARGET_ON_START: self._format_api_bool(is_target_on_start),
+            PARAM_IS_TEMPERATURE_REDUCTION: API_BOOL_FALSE,
+            PARAM_MAX_SHOWERS: API_BOOL_FALSE,
+            PARAM_TEMPERATURE: str(temperature),
+            PARAM_TRIGGER_THRESHOLD: str(trigger_threshold),
+        }
+
+    async def _fetch_timers[T](
+        self,
+        uri: str,
+        device_name: str,
+        parser: Callable[[dict[str, Any]], T | None],
+    ) -> list[T] | None:
+        """Fetch and parse a timer list for a device, or None on failure."""
         response = await self._authed_request(
-            ENDPOINT_GET_TIMERS, {PARAM_DEVICE_NAME: device_name}
+            uri, {PARAM_DEVICE_NAME: device_name}
         )
         if not isinstance(response, list):
             return None
 
-        timers: list[Timer] = []
+        timers: list[T] = []
         for item in response:
-            timer = Timer.from_dict(item)
+            timer = parser(item)
             if timer is not None:
                 timers.append(timer)
         return timers
 
+    async def get_settings(self, device_name: str) -> dict[str, Any] | None:
+        """Fetch device settings for a device, or None on failure."""
+        response = await self._authed_request(
+            ENDPOINT_GET_SETTINGS,
+            {PARAM_DEVICE_NAME: device_name, PARAM_EMAIL: self.email},
+        )
+        if not isinstance(response, dict):
+            return None
+        error = _get_ci(response, RESPONSE_KEY_ERROR)
+        if error and str(error).strip():
+            return None
+        return response
+
+    async def enable_fixed_temperature(self, device_name: str) -> bool:
+        """Enable fixed-temperature period timer mode for a device."""
+        return await self._post_device_command(
+            ENDPOINT_ENABLE_FIXED_TEMPERATURE, device_name
+        )
+
+    async def disable_fixed_temperature(self, device_name: str) -> bool:
+        """Disable fixed-temperature period timer mode for a device."""
+        return await self._post_device_command(
+            ENDPOINT_DISABLE_FIXED_TEMPERATURE, device_name
+        )
+
+    async def get_timers(self, device_name: str) -> list[Timer] | None:
+        """Fetch and parse all timers for a device, or None on failure."""
+        return await self._fetch_timers(
+            ENDPOINT_GET_TIMERS, device_name, Timer.from_dict
+        )
+
     async def enable_timer(self, timer_id: str) -> bool:
         """Enable a timer by ID."""
-        return await self._post_success(
-            ENDPOINT_ENABLE_TIMER, {PARAM_ID: str(timer_id)}
-        )
+        return await self._post_timer_id_command(ENDPOINT_ENABLE_TIMER, timer_id)
 
     async def disable_timer(self, timer_id: str) -> bool:
         """Disable a timer by ID."""
-        return await self._post_success(
-            ENDPOINT_DISABLE_TIMER, {PARAM_ID: str(timer_id)}
-        )
+        return await self._post_timer_id_command(ENDPOINT_DISABLE_TIMER, timer_id)
 
     async def delete_timer(self, timer_id: str) -> bool:
         """Delete a timer by ID."""
-        return await self._post_success(
-            ENDPOINT_DELETE_TIMER, {PARAM_ID: str(timer_id)}
-        )
+        return await self._post_timer_id_command(ENDPOINT_DELETE_TIMER, timer_id)
 
     async def set_timer(
         self,
@@ -344,3 +479,83 @@ class DolphinNative:
         )
         payload[PARAM_ID] = str(timer_id)
         return await self._post_success(ENDPOINT_EDIT_TIMER, payload)
+
+    async def get_fixed_timers(
+        self, device_name: str
+    ) -> list[FixedTemperatureTimer] | None:
+        """Fetch and parse all fixed-temperature timers for a device, or None."""
+        return await self._fetch_timers(
+            ENDPOINT_GET_FIXED_TIMERS,
+            device_name,
+            FixedTemperatureTimer.from_dict,
+        )
+
+    async def set_fixed_timer(
+        self,
+        device_name: str,
+        begin_time: str,
+        end_time: str,
+        days: list[str],
+        is_once: bool,
+        temperature: int,
+        trigger_threshold: int,
+        is_target_on_start: bool,
+    ) -> bool:
+        """Create a new fixed-temperature timer for a device."""
+        payload = self._build_fixed_timer_payload(
+            device_name,
+            begin_time,
+            end_time,
+            days,
+            is_once,
+            temperature,
+            trigger_threshold,
+            is_target_on_start,
+        )
+        return await self._post_success(ENDPOINT_SET_FIXED_TIMER, payload)
+
+    async def edit_fixed_timer(
+        self,
+        timer_id: str,
+        device_name: str,
+        begin_time: str,
+        end_time: str,
+        days: list[str],
+        is_once: bool,
+        temperature: int,
+        trigger_threshold: int,
+        is_target_on_start: bool,
+    ) -> bool:
+        """Update an existing fixed-temperature timer by ID."""
+        payload = self._build_fixed_timer_payload(
+            device_name,
+            begin_time,
+            end_time,
+            days,
+            is_once,
+            temperature,
+            trigger_threshold,
+            is_target_on_start,
+        )
+        payload[PARAM_ID] = str(timer_id)
+        return await self._post_success(ENDPOINT_EDIT_FIXED_TIMER, payload)
+
+    async def enable_fixed_timer(self, timer_id: str) -> bool:
+        """Enable a fixed-temperature timer by ID."""
+        return await self._post_timer_id_command(
+            ENDPOINT_ENABLE_FIXED_TIMER,
+            timer_id,
+            {PARAM_APP_VERSION: DEFAULT_APP_VERSION},
+        )
+
+    async def disable_fixed_timer(self, timer_id: str) -> bool:
+        """Disable a fixed-temperature timer by ID."""
+        return await self._post_timer_id_command(
+            ENDPOINT_DISABLE_FIXED_TIMER, timer_id
+        )
+
+    async def delete_fixed_timer(self, timer_id: str) -> bool:
+        """Delete a fixed-temperature timer by ID."""
+        return await self._post_timer_id_command(
+            ENDPOINT_DELETE_FIXED_TIMER, timer_id
+        )

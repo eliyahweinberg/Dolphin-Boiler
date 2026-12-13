@@ -20,24 +20,40 @@ from custom_components.dolphin_boiler.API.dolphin_native import (
     ENDPOINT_LOGIN,
     DolphinNative,
 )
-from custom_components.dolphin_boiler.API.models import Device, Timer, User
+from custom_components.dolphin_boiler.API.models import (
+    Device,
+    FixedTemperatureTimer,
+    Timer,
+    User,
+)
 from custom_components.dolphin_boiler.config_flow import (
     DolphinOptionsFlow,
     is_native_api_enabled,
 )
 from custom_components.dolphin_boiler.const import (
+    ATTR_BEGIN_TIME,
     ATTR_DAYS,
     ATTR_DEVICE_NAME,
+    ATTR_END_TIME,
     ATTR_IS_ONCE,
+    ATTR_IS_TARGET_ON_START,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
+    ATTR_TARGET_TIME_ONLY,
+    ATTR_TEMPERATURE,
     ATTR_TIME,
+    ATTR_TRIGGER_THRESHOLD,
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
+from custom_components.dolphin_boiler.timer_form import (
+    add_one_minute,
+    format_fixed_schedule_summary,
+    is_one_minute_window,
+)
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
@@ -633,6 +649,8 @@ def _setup_loaded_entry(
     with_native_api: bool = True,
     devices: dict[str, tuple[str, dict[str, Timer]]] | None = None,
     shower_temperatures: dict[str, list[dict[str, Any]]] | None = None,
+    fixed_modes: set[str] | None = None,
+    fixed_timers: dict[str, dict[str, FixedTemperatureTimer]] | None = None,
 ) -> tuple[MockConfigEntry, UpdateCoordinator, AsyncMock | None]:
     """Create a MockConfigEntry and register a loaded UpdateCoordinator in hass.data."""
     entry = MockConfigEntry(
@@ -660,6 +678,9 @@ def _setup_loaded_entry(
         native_api.set_timer = AsyncMock(return_value=True)
         native_api.edit_timer = AsyncMock(return_value=True)
         native_api.delete_timer = AsyncMock(return_value=True)
+        native_api.set_fixed_timer = AsyncMock(return_value=True)
+        native_api.edit_fixed_timer = AsyncMock(return_value=True)
+        native_api.delete_fixed_timer = AsyncMock(return_value=True)
 
     coordinator = UpdateCoordinator(
         hass,
@@ -672,9 +693,13 @@ def _setup_loaded_entry(
     for dev_id, (_, timers) in device_specs.items():
         dev = Device()
         dev.timers = dict(timers)
+        dev.is_fixed_temperature_enabled = bool(fixed_modes and dev_id in fixed_modes)
+        if fixed_timers and dev_id in fixed_timers:
+            dev.fixed_timers = dict(fixed_timers[dev_id])
         if shower_temperatures and dev_id in shower_temperatures:
             dev.showerTemperature = shower_temperatures[dev_id]
         coordinator.data[dev_id] = dev
+    coordinator.settings_synced = set(coordinator.data.keys())
     coordinator._sync_shower_portion_tables(coordinator.data)
     coordinator.async_refresh = AsyncMock()  # type: ignore[method-assign]
 
@@ -1370,6 +1395,763 @@ class TestOptionsFlowMenuAndTimers:
             assert bool_qty["type"] is FlowResultType.FORM
             assert bool_qty["errors"] == {"base": "invalid_quantity"}
 
+    async def test_add_fixed_schedule_single_device_target_only_and_overnight(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Single fixed-mode device routes add_schedule to add_fixed_schedule."""
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass, fixed_modes={"DEV_001"}
+        )
+        assert native_api is not None
+
+        # 1. target_time_only=True without end_time wraps 23:59 -> 00:00
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        assert add_form["type"] is FlowResultType.FORM
+        assert add_form["step_id"] == "add_fixed_schedule"
+        schema = add_form["data_schema"]
+        assert schema is not None
+        defaults = _schema_defaults(schema)
+        assert ATTR_DEVICE_NAME not in defaults
+        assert defaults == {
+            ATTR_BEGIN_TIME: "07:00:00",
+            ATTR_END_TIME: vol.UNDEFINED,
+            ATTR_TARGET_TIME_ONLY: False,
+            ATTR_DAYS: [],
+            ATTR_IS_ONCE: False,
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 0,
+            ATTR_IS_TARGET_ON_START: True,
+        }
+
+        result = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "23:59:00",
+                ATTR_TARGET_TIME_ONLY: True,
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: True,
+                ATTR_TEMPERATURE: 55,
+                ATTR_TRIGGER_THRESHOLD: 4,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "schedule_added"
+        native_api.set_fixed_timer.assert_awaited_once_with(
+            "DEV_001", "23:59:00", "00:00", [], True, 55, 4, True
+        )
+        coordinator.async_refresh.assert_awaited_once()
+
+        # 2. Range schedule with overnight window (22:00 -> 06:00)
+        native_api.set_fixed_timer.reset_mock()
+        menu_2 = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form_2 = await hass.config_entries.options.async_configure(
+            menu_2["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        result_2 = await hass.config_entries.options.async_configure(
+            add_form_2["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "22:00:00",
+                ATTR_END_TIME: "06:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Sun", "Thu"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 48,
+                ATTR_TRIGGER_THRESHOLD: 2,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+        )
+        assert result_2["type"] is FlowResultType.ABORT
+        assert result_2["reason"] == "schedule_added"
+        native_api.set_fixed_timer.assert_awaited_once_with(
+            "DEV_001", "22:00:00", "06:00:00", ["Sun", "Thu"], False, 48, 2, False
+        )
+
+    async def test_add_fixed_schedule_multi_device_all_fixed_shows_device_selector(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Multi-device all-fixed displays device selector on add_fixed_schedule."""
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass,
+            devices={
+                "DEV_001": ("Main Boiler", {}),
+                "DEV_002": ("Guest Boiler", {}),
+            },
+            fixed_modes={"DEV_001", "DEV_002"},
+        )
+        assert native_api is not None
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        assert add_form["step_id"] == "add_fixed_schedule"
+        schema = add_form["data_schema"]
+        assert schema is not None
+        assert _schema_defaults(schema)[ATTR_DEVICE_NAME] == "DEV_001"
+
+        result = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_DEVICE_NAME: "DEV_002",
+                ATTR_BEGIN_TIME: "07:00:00",
+                ATTR_END_TIME: "09:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Mon"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 52,
+                ATTR_TRIGGER_THRESHOLD: 5,
+                ATTR_IS_TARGET_ON_START: True,
+            },
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "schedule_added"
+        native_api.set_fixed_timer.assert_awaited_once_with(
+            "DEV_002", "07:00:00", "09:00:00", ["Mon"], False, 52, 5, True
+        )
+        coordinator.async_refresh.assert_awaited_once()
+
+    async def test_add_schedule_mixed_modes_routes_per_device_and_handles_aborts(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Mixed-mode devices select device first and route cleanly without loops."""
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass,
+            devices={
+                "DEV_REG": ("Regular Boiler", {}),
+                "DEV_FIX": ("Fixed Boiler", {}),
+            },
+            fixed_modes={"DEV_FIX"},
+        )
+        assert native_api is not None
+
+        # 1. Mixed mode selecting DEV_REG -> add_schedule without device selector
+        menu_1 = await hass.config_entries.options.async_init(entry.entry_id)
+        select_1 = await hass.config_entries.options.async_configure(
+            menu_1["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        assert select_1["type"] is FlowResultType.FORM
+        assert select_1["step_id"] == "select_schedule_device"
+
+        reg_form = await hass.config_entries.options.async_configure(
+            select_1["flow_id"],
+            user_input={ATTR_DEVICE_NAME: "DEV_REG"},
+        )
+        assert reg_form["type"] is FlowResultType.FORM
+        assert reg_form["step_id"] == "add_schedule"
+        reg_schema = reg_form["data_schema"]
+        assert reg_schema is not None
+        assert ATTR_DEVICE_NAME not in _schema_defaults(reg_schema)
+
+        reg_done = await hass.config_entries.options.async_configure(
+            reg_form["flow_id"],
+            user_input={
+                ATTR_TIME: "07:00:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 45,
+            },
+        )
+        assert reg_done["type"] is FlowResultType.ABORT
+        assert reg_done["reason"] == "schedule_added"
+        native_api.set_timer.assert_awaited_once_with(
+            "DEV_REG", "07:00:00", ["Sun"], False, 45
+        )
+
+        # 2. Mixed mode selecting DEV_FIX -> add_fixed_schedule without device selector
+        menu_2 = await hass.config_entries.options.async_init(entry.entry_id)
+        select_2 = await hass.config_entries.options.async_configure(
+            menu_2["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        fix_form = await hass.config_entries.options.async_configure(
+            select_2["flow_id"],
+            user_input={ATTR_DEVICE_NAME: "DEV_FIX"},
+        )
+        assert fix_form["type"] is FlowResultType.FORM
+        assert fix_form["step_id"] == "add_fixed_schedule"
+        fix_schema = fix_form["data_schema"]
+        assert fix_schema is not None
+        assert ATTR_DEVICE_NAME not in _schema_defaults(fix_schema)
+
+        # If device flips mode before submit, abort with schedule_mode_changed
+        coordinator.data["DEV_FIX"].is_fixed_temperature_enabled = False
+        cross_abort = await hass.config_entries.options.async_configure(
+            fix_form["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "07:00:00",
+                ATTR_END_TIME: "08:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_IS_TARGET_ON_START: True,
+            },
+        )
+        assert cross_abort["type"] is FlowResultType.ABORT
+        assert cross_abort["reason"] == "schedule_mode_changed"
+
+        # 3. Direct flow check for stale selected device & add_fixed_schedule fallback
+        coordinator.data["DEV_FIX"].is_fixed_temperature_enabled = True
+        flow = DolphinOptionsFlow()
+        flow.hass = hass
+        flow.handler = entry.entry_id
+        with patch.object(
+            DolphinOptionsFlow, "config_entry", new=entry, create=True
+        ):
+            flow._selected_add_device = "GONE_DEV"
+            stale_abort = await flow.async_step_add_schedule()
+            assert stale_abort["type"] is FlowResultType.ABORT
+            assert stale_abort["reason"] == "native_api_unavailable"
+
+            flow._selected_add_device = "DEV_REG"
+            delegated = await flow.async_step_add_fixed_schedule()
+            assert delegated["type"] is FlowResultType.FORM
+            assert delegated["step_id"] == "add_schedule"
+
+            flow._selected_add_device = None
+            unknown_dev = await flow.async_step_select_schedule_device(
+                {ATTR_DEVICE_NAME: "UNKNOWN_DEV"}
+            )
+            assert unknown_dev["type"] is FlowResultType.ABORT
+            assert unknown_dev["reason"] == "native_api_unavailable"
+
+    async def test_edit_fixed_schedule_prefill_validation_recovery_and_abort(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Edit fixed schedule pre-fills 1-min & range timers and validates."""
+        one_min_timer = FixedTemperatureTimer(
+            id="f1",
+            is_active=True,
+            begin_time="07:00",
+            end_time="07:01",
+            days=["Sun", "Mon"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=0,
+            temperature=50,
+            label="TargetOnly",
+        )
+        range_timer = FixedTemperatureTimer(
+            id="f2",
+            is_active=False,
+            begin_time="22:00",
+            end_time="06:00",
+            days=["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+            is_once=True,
+            is_target_on_start=False,
+            trigger_threshold=6,
+            temperature=58,
+            label="Overnight",
+        )
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", {})},
+            fixed_modes={"DEV_001"},
+            fixed_timers={"DEV_001": {"f1": one_min_timer, "f2": range_timer}},
+        )
+        assert native_api is not None
+
+        # 1. 1-minute window pre-checks target_time_only=True and leaves end_time blank
+        menu_1 = await hass.config_entries.options.async_init(entry.entry_id)
+        select_1 = await hass.config_entries.options.async_configure(
+            menu_1["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        assert select_1["step_id"] == "edit_schedule"
+        select_schema = select_1["data_schema"]
+        assert select_schema is not None
+        options = _timer_select_options(select_schema)
+        assert [opt["label"] for opt in options] == [
+            "07:00 Sun, Mon · 50°",
+            "22:00-06:00 Once · 58°",
+        ]
+
+        details_1 = await hass.config_entries.options.async_configure(
+            select_1["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
+        )
+        assert details_1["type"] is FlowResultType.FORM
+        assert details_1["step_id"] == "edit_fixed_schedule_details"
+        details_1_schema = details_1["data_schema"]
+        assert details_1_schema is not None
+        assert _schema_defaults(details_1_schema) == {
+            ATTR_BEGIN_TIME: "07:00:00",
+            ATTR_END_TIME: vol.UNDEFINED,
+            ATTR_TARGET_TIME_ONLY: True,
+            ATTR_DAYS: ["Sun", "Mon"],
+            ATTR_IS_ONCE: False,
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 0,
+            ATTR_IS_TARGET_ON_START: True,
+        }
+
+        # Validation error matrix via async_configure (schema-valid inputs)
+        configure_invalid_cases = [
+            (
+                {
+                    ATTR_BEGIN_TIME: "07:00:00",
+                    ATTR_TARGET_TIME_ONLY: False,
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_IS_ONCE: False,
+                    ATTR_TEMPERATURE: 50,
+                    ATTR_TRIGGER_THRESHOLD: 4,
+                    ATTR_IS_TARGET_ON_START: True,
+                },
+                "end_time_required",
+            ),
+            (
+                {
+                    ATTR_BEGIN_TIME: "07:00:00",
+                    ATTR_END_TIME: "07:00:00",
+                    ATTR_TARGET_TIME_ONLY: False,
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_IS_ONCE: False,
+                    ATTR_TEMPERATURE: 50,
+                    ATTR_TRIGGER_THRESHOLD: 4,
+                    ATTR_IS_TARGET_ON_START: True,
+                },
+                "same_begin_end_time",
+            ),
+            (
+                {
+                    ATTR_BEGIN_TIME: "07:00:00",
+                    ATTR_END_TIME: "08:00:00",
+                    ATTR_TARGET_TIME_ONLY: False,
+                    ATTR_DAYS: [],
+                    ATTR_IS_ONCE: False,
+                    ATTR_TEMPERATURE: 50,
+                    ATTR_TRIGGER_THRESHOLD: 4,
+                    ATTR_IS_TARGET_ON_START: True,
+                },
+                "days_required",
+            ),
+        ]
+        flow_id = details_1["flow_id"]
+        for bad_input, expected_error in configure_invalid_cases:
+            err_res = await hass.config_entries.options.async_configure(
+                flow_id, user_input=bad_input
+            )
+            assert err_res["type"] is FlowResultType.FORM
+            assert err_res["step_id"] == "edit_fixed_schedule_details"
+            assert err_res["errors"] == {"base": expected_error}
+            flow_id = err_res["flow_id"]
+
+        # Direct step calls for inputs rejected by HA frontend selectors
+        direct_flow = DolphinOptionsFlow()
+        direct_flow.hass = hass
+        direct_flow.handler = entry.entry_id
+        direct_flow._edit_device = "DEV_001"
+        direct_flow._edit_timer_id = "f1"
+        direct_flow._edit_is_fixed = True
+        with patch.object(
+            DolphinOptionsFlow, "config_entry", new=entry, create=True
+        ):
+            for bad_input, expected_error in (
+                (
+                    {
+                        ATTR_BEGIN_TIME: "bad",
+                        ATTR_END_TIME: "08:00:00",
+                        ATTR_TARGET_TIME_ONLY: False,
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_IS_ONCE: False,
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                        ATTR_IS_TARGET_ON_START: True,
+                    },
+                    "invalid_begin_time",
+                ),
+                (
+                    {
+                        ATTR_BEGIN_TIME: "07:00:00",
+                        ATTR_END_TIME: "bad",
+                        ATTR_TARGET_TIME_ONLY: False,
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_IS_ONCE: False,
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                        ATTR_IS_TARGET_ON_START: True,
+                    },
+                    "invalid_end_time",
+                ),
+                (
+                    {
+                        ATTR_BEGIN_TIME: "07:00:00",
+                        ATTR_END_TIME: "08:00:00",
+                        ATTR_TARGET_TIME_ONLY: False,
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_IS_ONCE: False,
+                        ATTR_TEMPERATURE: 19,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                        ATTR_IS_TARGET_ON_START: True,
+                    },
+                    "invalid_temperature",
+                ),
+                (
+                    {
+                        ATTR_BEGIN_TIME: "07:00:00",
+                        ATTR_END_TIME: "08:00:00",
+                        ATTR_TARGET_TIME_ONLY: False,
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_IS_ONCE: False,
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 21,
+                        ATTR_IS_TARGET_ON_START: True,
+                    },
+                    "invalid_trigger_threshold",
+                ),
+            ):
+                direct_res = await direct_flow.async_step_edit_fixed_schedule_details(
+                    bad_input
+                )
+                assert direct_res["type"] is FlowResultType.FORM
+                assert direct_res["step_id"] == "edit_fixed_schedule_details"
+                assert direct_res["errors"] == {"base": expected_error}
+
+        # API failure recovery
+        native_api.edit_fixed_timer.return_value = False
+        failed = await hass.config_entries.options.async_configure(
+            flow_id,
+            user_input={
+                ATTR_BEGIN_TIME: "08:00:00",
+                ATTR_END_TIME: "09:30:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Tue"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 54,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+        )
+        assert failed["type"] is FlowResultType.FORM
+        assert failed["errors"] == {"base": "schedule_action_failed"}
+
+        native_api.edit_fixed_timer.return_value = True
+        updated = await hass.config_entries.options.async_configure(
+            failed["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "08:00:00",
+                ATTR_END_TIME: "09:30:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Tue"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 54,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+        )
+        assert updated["type"] is FlowResultType.ABORT
+        assert updated["reason"] == "schedule_updated"
+        native_api.edit_fixed_timer.assert_awaited_with(
+            "f1", "DEV_001", "08:00:00", "09:30:00", ["Tue"], False, 54, 3, False
+        )
+
+        # 2. Range timer pre-fills end_time and aborts if timer disappears mid-flow
+        menu_2 = await hass.config_entries.options.async_init(entry.entry_id)
+        select_2 = await hass.config_entries.options.async_configure(
+            menu_2["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        details_2 = await hass.config_entries.options.async_configure(
+            select_2["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[1]["value"]},
+        )
+        assert details_2["step_id"] == "edit_fixed_schedule_details"
+        details_2_schema = details_2["data_schema"]
+        assert details_2_schema is not None
+        assert _schema_defaults(details_2_schema) == {
+            ATTR_BEGIN_TIME: "22:00:00",
+            ATTR_END_TIME: "06:00:00",
+            ATTR_TARGET_TIME_ONLY: False,
+            ATTR_DAYS: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+            ATTR_IS_ONCE: True,
+            ATTR_TEMPERATURE: 58,
+            ATTR_TRIGGER_THRESHOLD: 6,
+            ATTR_IS_TARGET_ON_START: False,
+        }
+
+        coordinator.data["DEV_001"].fixed_timers.clear()
+        disappeared = await hass.config_entries.options.async_configure(
+            details_2["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "22:00:00",
+                ATTR_END_TIME: "06:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: True,
+                ATTR_TEMPERATURE: 58,
+                ATTR_TRIGGER_THRESHOLD: 6,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+        )
+        assert disappeared["type"] is FlowResultType.ABORT
+        assert disappeared["reason"] == "schedule_not_found"
+
+    async def test_delete_fixed_schedule_vs_regular_schedule(
+        self, hass: HomeAssistant
+    ) -> None:
+        """delete_schedule routes to delete_fixed_timer vs delete_timer by mode."""
+        reg_timer = Timer(
+            id="t1", is_active=True, time="07:00:00", days=["Sun"], quantity=45
+        )
+        fix_timer = FixedTemperatureTimer(
+            id="f1",
+            is_active=True,
+            begin_time="07:00",
+            end_time="08:00",
+            days=["Mon"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=3,
+            temperature=50,
+        )
+        entry, coordinator, native_api = _setup_loaded_entry(
+            hass,
+            devices={
+                "DEV_REG": ("Regular Boiler", {"t1": reg_timer}),
+                "DEV_FIX": ("Fixed Boiler", {}),
+            },
+            fixed_modes={"DEV_FIX"},
+            fixed_timers={"DEV_FIX": {"f1": fix_timer}},
+        )
+        assert native_api is not None
+
+        menu_1 = await hass.config_entries.options.async_init(entry.entry_id)
+        del_1 = await hass.config_entries.options.async_configure(
+            menu_1["flow_id"],
+            user_input={"next_step_id": "delete_schedule"},
+        )
+        del_schema = del_1["data_schema"]
+        assert del_schema is not None
+        options = _timer_select_options(del_schema)
+        assert len(options) == 2
+
+        # Delete fixed timer first
+        done_fix = await hass.config_entries.options.async_configure(
+            del_1["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[1]["value"]},
+        )
+        assert done_fix["type"] is FlowResultType.ABORT
+        assert done_fix["reason"] == "schedule_deleted"
+        native_api.delete_fixed_timer.assert_awaited_once_with("f1")
+        native_api.delete_timer.assert_not_awaited()
+
+        # Delete regular timer second
+        menu_2 = await hass.config_entries.options.async_init(entry.entry_id)
+        del_2 = await hass.config_entries.options.async_configure(
+            menu_2["flow_id"],
+            user_input={"next_step_id": "delete_schedule"},
+        )
+        done_reg = await hass.config_entries.options.async_configure(
+            del_2["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
+        )
+        assert done_reg["type"] is FlowResultType.ABORT
+        assert done_reg["reason"] == "schedule_deleted"
+        native_api.delete_timer.assert_awaited_once_with("t1")
+        assert coordinator.async_refresh.await_count == 2
+
+    async def test_add_schedule_aborts_when_device_not_in_settings_synced(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Abort add_schedule when settings_synced is missing."""
+        entry, coordinator, _ = _setup_loaded_entry(hass)
+        coordinator.settings_synced.clear()
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "native_api_unavailable"
+
+    async def test_add_schedule_mid_flow_mode_change_aborts(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Mid-flow mode change on add_schedule aborts with schedule_mode_changed."""
+        entry, coordinator, native_api = _setup_loaded_entry(hass)
+        assert native_api is not None
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        assert add_form["type"] is FlowResultType.FORM
+        assert add_form["step_id"] == "add_schedule"
+
+        # Device switches to fixed mode before user submits regular form.
+        coordinator.data["DEV_001"].is_fixed_temperature_enabled = True
+        result = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_TIME: "07:00:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 55,
+            },
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "schedule_mode_changed"
+        native_api.set_timer.assert_not_awaited()
+
+    async def test_cross_mode_timer_id_collision_aborts_schedule_not_found(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Cross-mode timer_id collision aborts with schedule_not_found."""
+        fixed_timer = FixedTemperatureTimer(
+            id="101",
+            is_active=True,
+            begin_time="07:00:00",
+            end_time="08:00:00",
+            days=["Sun"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=3,
+            temperature=50,
+        )
+        regular_timer = Timer(
+            id="101",
+            is_active=True,
+            time="07:00:00",
+            days=["Sun"],
+            quantity=45,
+        )
+        entry, coordinator, _ = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", {"101": regular_timer})},
+            fixed_modes={"DEV_001"},
+            fixed_timers={"DEV_001": {"101": fixed_timer}},
+        )
+
+        # Edit flow: open while fixed, flip to regular with same id="101", then submit.
+        menu_edit = await hass.config_entries.options.async_init(entry.entry_id)
+        edit_select = await hass.config_entries.options.async_configure(
+            menu_edit["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        edit_key = _timer_select_options(edit_select["data_schema"])[0]["value"]
+        coordinator.data["DEV_001"].is_fixed_temperature_enabled = False
+        edit_res = await hass.config_entries.options.async_configure(
+            edit_select["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: edit_key},
+        )
+        assert edit_res["type"] is FlowResultType.ABORT
+        assert edit_res["reason"] == "schedule_not_found"
+
+        # Delete flow: open while regular, flip to fixed with same id, then submit.
+        menu_del = await hass.config_entries.options.async_init(entry.entry_id)
+        del_select = await hass.config_entries.options.async_configure(
+            menu_del["flow_id"],
+            user_input={"next_step_id": "delete_schedule"},
+        )
+        del_key = _timer_select_options(del_select["data_schema"])[0]["value"]
+        coordinator.data["DEV_001"].is_fixed_temperature_enabled = True
+        del_res = await hass.config_entries.options.async_configure(
+            del_select["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: del_key},
+        )
+        assert del_res["type"] is FlowResultType.ABORT
+        assert del_res["reason"] == "schedule_not_found"
+
+    async def test_edit_one_minute_fixed_timer_with_target_on_start_false(
+        self, hass: HomeAssistant
+    ) -> None:
+        """1-min fixed timer with target_on_start=False keeps target_time_only=False."""
+        fixed_timer = FixedTemperatureTimer(
+            id="202",
+            is_active=True,
+            begin_time="07:00:00",
+            end_time="07:01:00",
+            days=["Sun"],
+            is_once=False,
+            is_target_on_start=False,
+            trigger_threshold=2,
+            temperature=50,
+        )
+        entry, _, _ = _setup_loaded_entry(
+            hass,
+            fixed_modes={"DEV_001"},
+            fixed_timers={"DEV_001": {"202": fixed_timer}},
+        )
+
+        menu_result = await hass.config_entries.options.async_init(entry.entry_id)
+        edit_select = await hass.config_entries.options.async_configure(
+            menu_result["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        key = _timer_select_options(edit_select["data_schema"])[0]["value"]
+        details_form = await hass.config_entries.options.async_configure(
+            edit_select["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: key},
+        )
+        assert details_form["type"] is FlowResultType.FORM
+        assert details_form["step_id"] == "edit_fixed_schedule_details"
+        defaults = _schema_defaults(details_form["data_schema"])
+        assert defaults[ATTR_TARGET_TIME_ONLY] is False
+        assert defaults[ATTR_END_TIME] == "07:01:00"
+        assert defaults[ATTR_IS_TARGET_ON_START] is False
+
+
+def test_timer_form_fixed_helpers() -> None:
+    """Direct unit checks for add_one_minute, is_one_minute_window, and summary."""
+    assert add_one_minute("7:05") == "07:06"
+    assert add_one_minute("23:59:45") == "00:00"
+    with pytest.raises(ValueError, match="Invalid time string"):
+        add_one_minute("24:00")
+
+    assert is_one_minute_window("07:00", "07:01") is True
+    assert is_one_minute_window("23:59:00", "00:00:30") is True
+    assert is_one_minute_window("07:00", "07:02") is False
+    assert is_one_minute_window("bad", "07:01") is False
+    assert is_one_minute_window("07:00", "bad") is False
+
+    begin_only = FixedTemperatureTimer(
+        id="f_begin",
+        is_active=True,
+        begin_time="07:00",
+        end_time="",
+        days=["Sun"],
+        is_once=False,
+        is_target_on_start=True,
+        trigger_threshold=2,
+        temperature=50,
+    )
+    end_only = FixedTemperatureTimer(
+        id="f_end",
+        is_active=True,
+        begin_time="",
+        end_time="08:00",
+        days=["Sun"],
+        is_once=False,
+        is_target_on_start=True,
+        trigger_threshold=2,
+        temperature=None,
+    )
+    empty = FixedTemperatureTimer(
+        id="f_empty",
+        is_active=True,
+        begin_time="",
+        end_time="",
+        days=[],
+        is_once=False,
+        is_target_on_start=False,
+        trigger_threshold=0,
+        temperature=None,
+    )
+    assert format_fixed_schedule_summary(begin_only, None) == "07:00 Sun · 50°"
+    assert format_fixed_schedule_summary(end_only, None) == "08:00 Sun"
+    assert format_fixed_schedule_summary(empty, None, fallback="--:--") == "--:--"
+
 
 def test_strings_and_english_translations_in_sync() -> None:
     """Verify strings.json and translations/en.json are valid JSON and identical."""
@@ -1389,8 +2171,11 @@ def test_strings_and_english_translations_in_sync() -> None:
         "init",
         "settings",
         "add_schedule",
+        "select_schedule_device",
+        "add_fixed_schedule",
         "edit_schedule",
         "edit_schedule_details",
+        "edit_fixed_schedule_details",
         "delete_schedule",
     }
     assert set(options["step"]["init"]["menu_options"].keys()) == {
@@ -1403,13 +2188,20 @@ def test_strings_and_english_translations_in_sync() -> None:
         "native_auth",
         "days_required",
         "invalid_time",
+        "invalid_begin_time",
+        "end_time_required",
+        "invalid_end_time",
+        "same_begin_end_time",
         "invalid_quantity",
+        "invalid_temperature",
+        "invalid_trigger_threshold",
         "schedule_action_failed",
     }
     assert set(options["abort"].keys()) == {
         "native_api_unavailable",
         "no_schedules",
         "schedule_not_found",
+        "schedule_mode_changed",
         "schedule_added",
         "schedule_updated",
         "schedule_deleted",

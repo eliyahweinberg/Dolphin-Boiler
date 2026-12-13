@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -8,6 +9,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .API.dolphin import Device, Dolphin, User
 from .API.dolphin_native import DolphinNative
+from .API.models import parse_bool_flag
 from .const import DEFAULT_DEVICE_NAME, DOMAIN, UPDATE_INTERVAL
 from .shower_counter import (
     ShowerPortionTable,
@@ -16,6 +18,8 @@ from .shower_counter import (
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
+
+SETTING_KEY_FIXED_TEMPERATURE_ENABLED = "isFixedTemperatureEnabled"
 
 
 class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
@@ -34,6 +38,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         self.user: User = user
         self.native_api: DolphinNative | None = native_api
         self.timers_synced: set[str] = set()
+        self.settings_synced: set[str] = set()
         self._shower_tables: dict[str, ShowerPortionTable] = {}
         super().__init__(
             hass,
@@ -84,31 +89,90 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             else:
                 self._shower_tables[device_name] = table
 
-    async def _async_update_device_timers(
+    async def _async_update_device_settings(
         self, device_name: str, device: Device
     ) -> None:
-        """Fetch timers for one device and preserve previous timers on failure."""
+        """Fetch device settings and preserve previous mode on failure."""
         if self.native_api is None:
             return
 
         try:
-            timers = await self.native_api.get_timers(device_name)
+            settings = await self.native_api.get_settings(device_name)
+        except Exception as err:
+            _LOGGER.warning(
+                "Failed to fetch settings for device %s: %s", device_name, err
+            )
+            settings = None
+        else:
+            if (
+                not isinstance(settings, dict)
+                or SETTING_KEY_FIXED_TEMPERATURE_ENABLED not in settings
+            ):
+                _LOGGER.warning(
+                    "Failed to fetch settings for device %s", device_name
+                )
+
+        if (
+            isinstance(settings, dict)
+            and SETTING_KEY_FIXED_TEMPERATURE_ENABLED in settings
+        ):
+            device.is_fixed_temperature_enabled = parse_bool_flag(
+                settings[SETTING_KEY_FIXED_TEMPERATURE_ENABLED]
+            )
+            self.settings_synced.add(device_name)
+        elif self.data and device_name in self.data:
+            device.is_fixed_temperature_enabled = self.data[
+                device_name
+            ].is_fixed_temperature_enabled
+
+    def _preserve_previous_timers(self, device_name: str, device: Device) -> None:
+        """Preserve previously synced timers when settings or timers fail to update."""
+        if self.data and device_name in self.data:
+            previous = self.data[device_name]
+            if not device.timers:
+                device.timers = dict(previous.timers)
+            if not device.fixed_timers:
+                device.fixed_timers = dict(previous.fixed_timers)
+
+    async def _async_update_device_timers(
+        self, device_name: str, device: Device
+    ) -> None:
+        """Fetch active-mode timers for one device, preserving state on failure."""
+        if self.native_api is None:
+            return
+        if device_name not in self.settings_synced:
+            self._preserve_previous_timers(device_name, device)
+            return
+
+        is_fixed = device.is_fixed_temperature_enabled
+        try:
+            fetched: list[Any] | None = await (
+                self.native_api.get_fixed_timers(device_name)
+                if is_fixed
+                else self.native_api.get_timers(device_name)
+            )
         except Exception as err:
             _LOGGER.warning(
                 "Failed to fetch timers for device %s: %s", device_name, err
             )
-            timers = None
+            fetched = None
         else:
-            if timers is None:
+            if fetched is None:
                 _LOGGER.warning(
                     "Failed to fetch timers for device %s", device_name
                 )
 
-        if timers is not None:
-            device.timers = {timer.id: timer for timer in timers}
+        if fetched is not None:
+            by_id = {timer.id: timer for timer in fetched}
+            if is_fixed:
+                device.fixed_timers = by_id
+                device.timers = {}
+            else:
+                device.timers = by_id
+                device.fixed_timers = {}
             self.timers_synced.add(device_name)
-        elif not device.timers and self.data and device_name in self.data:
-            device.timers = dict(self.data[device_name].timers)
+        else:
+            self._preserve_previous_timers(device_name, device)
 
     async def _async_update_data(self) -> dict[str, Device]:
         """Fetch data from Dolphin."""
@@ -121,6 +185,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
 
         if self.native_api is not None:
             for device_name, device in devices.items():
+                await self._async_update_device_settings(device_name, device)
                 await self._async_update_device_timers(device_name, device)
 
         return devices

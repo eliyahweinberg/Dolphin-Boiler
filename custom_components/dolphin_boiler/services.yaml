@@ -135,3 +135,205 @@ delete_schedule:
       example: "DOLPHIN_001"
       selector:
         text:
+
+set_fixed_schedule:
+  name: Set fixed-temperature schedule
+  description: Create a new Dolphin fixed-temperature period schedule.
+  fields:
+    device_name:
+      name: Device name
+      description: Dolphin device identifier (optional when only one device is configured).
+      required: false
+      example: "DOLPHIN_001"
+      selector:
+        text:
+    begin_time:
+      name: Begin time
+      description: Scheduled start time in HH:MM or HH:MM:SS (24-hour format).
+      required: true
+      example: "07:00"
+      selector:
+        time:
+    end_time:
+      name: End time
+      description: Scheduled end time in HH:MM or HH:MM:SS (24-hour format; required unless target_time_only is true).
+      required: false
+      example: "09:00"
+      selector:
+        time:
+    target_time_only:
+      name: Target time only
+      description: Heat to target temperature by begin_time using an automatic 1-minute window and target-on-start enabled.
+      required: false
+      default: false
+      selector:
+        boolean:
+    days:
+      name: Days
+      description: Days of the week for recurring schedules (required unless is_once is true).
+      required: false
+      example:
+        - Sun
+        - Tue
+        - Thu
+      selector:
+        select:
+          multiple: true
+          options:
+            - Sun
+            - Mon
+            - Tue
+            - Wed
+            - Thu
+            - Fri
+            - Sat
+    is_once:
+      name: Run once
+      description: Run the schedule once instead of repeating weekly.
+      required: false
+      default: false
+      selector:
+        boolean:
+    temperature:
+      name: Temperature
+      description: Target water temperature (20–71°C).
+      required: true
+      example: 50
+      selector:
+        number:
+          min: 20
+          max: 71
+          step: 1
+          mode: box
+    trigger_threshold:
+      name: Trigger threshold
+      description: Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target).
+      required: true
+      example: 5
+      selector:
+        number:
+          min: 0
+          max: 20
+          step: 1
+          mode: box
+    is_target_on_start:
+      name: Target on start
+      description: Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true).
+      required: false
+      default: true
+      selector:
+        boolean:
+
+edit_fixed_schedule:
+  name: Edit fixed-temperature schedule
+  description: Update an existing Dolphin fixed-temperature period schedule.
+  fields:
+    schedule_id:
+      name: Schedule ID
+      description: Identifier of the schedule to update.
+      required: true
+      example: "101"
+      selector:
+        text:
+    device_name:
+      name: Device name
+      description: Dolphin device identifier (optional when only one device is configured).
+      required: false
+      example: "DOLPHIN_001"
+      selector:
+        text:
+    begin_time:
+      name: Begin time
+      description: Scheduled start time in HH:MM or HH:MM:SS (24-hour format).
+      required: true
+      example: "07:00"
+      selector:
+        time:
+    end_time:
+      name: End time
+      description: Scheduled end time in HH:MM or HH:MM:SS (24-hour format; required unless target_time_only is true).
+      required: false
+      example: "09:00"
+      selector:
+        time:
+    target_time_only:
+      name: Target time only
+      description: Heat to target temperature by begin_time using an automatic 1-minute window and target-on-start enabled.
+      required: false
+      default: false
+      selector:
+        boolean:
+    days:
+      name: Days
+      description: Days of the week for recurring schedules (required unless is_once is true).
+      required: false
+      example:
+        - Sun
+        - Tue
+        - Thu
+      selector:
+        select:
+          multiple: true
+          options:
+            - Sun
+            - Mon
+            - Tue
+            - Wed
+            - Thu
+            - Fri
+            - Sat
+    is_once:
+      name: Run once
+      description: Run the schedule once instead of repeating weekly.
+      required: false
+      default: false
+      selector:
+        boolean:
+    temperature:
+      name: Temperature
+      description: Target water temperature (20–71°C).
+      required: true
+      example: 50
+      selector:
+        number:
+          min: 20
+          max: 71
+          step: 1
+          mode: box
+    trigger_threshold:
+      name: Trigger threshold
+      description: Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target).
+      required: true
+      example: 5
+      selector:
+        number:
+          min: 0
+          max: 20
+          step: 1
+          mode: box
+    is_target_on_start:
+      name: Target on start
+      description: Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true).
+      required: false
+      default: true
+      selector:
+        boolean:
+
+delete_fixed_schedule:
+  name: Delete fixed-temperature schedule
+  description: Delete an existing Dolphin fixed-temperature period schedule.
+  fields:
+    schedule_id:
+      name: Schedule ID
+      description: Identifier of the schedule to delete.
+      required: true
+      example: "101"
+      selector:
+        text:
+    device_name:
+      name: Device name
+      description: Dolphin device identifier (optional when only one device is configured).
+      required: false
+      example: "DOLPHIN_001"
+      selector:
+        text:

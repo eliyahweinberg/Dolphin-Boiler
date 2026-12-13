@@ -61,6 +61,42 @@
           "quantity": "Shower count (1–6) or target water temperature (37–71°C)."
         }
       },
+      "select_schedule_device": {
+        "title": "Select Dolphin Boiler",
+        "description": "Choose which Dolphin boiler to create a schedule for.",
+        "data": {
+          "device_name": "Device"
+        },
+        "data_description": {
+          "device_name": "Select the Dolphin boiler for this schedule."
+        }
+      },
+      "add_fixed_schedule": {
+        "title": "Add Fixed-Temperature Schedule",
+        "description": "Create a new Dolphin fixed-temperature period schedule.",
+        "data": {
+          "device_name": "Device",
+          "begin_time": "Begin time",
+          "end_time": "End time",
+          "target_time_only": "Target time only",
+          "days": "Days",
+          "is_once": "Run once",
+          "temperature": "Temperature",
+          "trigger_threshold": "Trigger threshold",
+          "is_target_on_start": "Target on start"
+        },
+        "data_description": {
+          "device_name": "Select the Dolphin boiler for this schedule.",
+          "begin_time": "Scheduled start time (24-hour format).",
+          "end_time": "Scheduled end time (24-hour format; optional when Target time only is enabled).",
+          "target_time_only": "Heat to target temperature by Begin time using an automatic 1-minute window and Target on start enabled.",
+          "days": "Days of the week for recurring schedules (required unless Run once is enabled).",
+          "is_once": "Run the schedule once instead of repeating weekly.",
+          "temperature": "Target water temperature (20–71°C).",
+          "trigger_threshold": "Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target).",
+          "is_target_on_start": "Reach target temperature by Begin time instead of starting to heat at Begin time."
+        }
+      },
       "edit_schedule": {
         "title": "Edit Dolphin Schedule",
         "description": "Select a Dolphin cloud schedule to edit.",
@@ -84,6 +120,30 @@
           "quantity": "Shower count (1–6) or target water temperature (37–71°C)."
         }
       },
+      "edit_fixed_schedule_details": {
+        "title": "Edit Fixed-Temperature Schedule Details",
+        "description": "Update the period, days, temperature, and trigger settings for this schedule.",
+        "data": {
+          "begin_time": "Begin time",
+          "end_time": "End time",
+          "target_time_only": "Target time only",
+          "days": "Days",
+          "is_once": "Run once",
+          "temperature": "Temperature",
+          "trigger_threshold": "Trigger threshold",
+          "is_target_on_start": "Target on start"
+        },
+        "data_description": {
+          "begin_time": "Scheduled start time (24-hour format).",
+          "end_time": "Scheduled end time (24-hour format; optional when Target time only is enabled).",
+          "target_time_only": "Heat to target temperature by Begin time using an automatic 1-minute window and Target on start enabled.",
+          "days": "Days of the week for recurring schedules (required unless Run once is enabled).",
+          "is_once": "Run the schedule once instead of repeating weekly.",
+          "temperature": "Target water temperature (20–71°C).",
+          "trigger_threshold": "Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target).",
+          "is_target_on_start": "Reach target temperature by Begin time instead of starting to heat at Begin time."
+        }
+      },
       "delete_schedule": {
         "title": "Delete Dolphin Schedule",
         "description": "Select a Dolphin cloud schedule to delete.",
@@ -96,13 +156,20 @@
       "native_auth": "Native mobile API login failed. Verify your account credentials.",
       "days_required": "Select at least one day or enable Run once.",
       "invalid_time": "Enter a valid 24-hour time in HH:MM or HH:MM:SS format.",
+      "invalid_begin_time": "Enter a valid 24-hour begin time in HH:MM or HH:MM:SS format.",
+      "end_time_required": "Enter an end time or enable Target time only.",
+      "invalid_end_time": "Enter a valid 24-hour end time in HH:MM or HH:MM:SS format.",
+      "same_begin_end_time": "Begin time and end time must be different.",
       "invalid_quantity": "Enter a whole number between 1 and 71.",
+      "invalid_temperature": "Enter a whole number between 20 and 71.",
+      "invalid_trigger_threshold": "Enter a whole number between 0 and 20.",
       "schedule_action_failed": "Failed to save schedule changes with Dolphin cloud. Please try again."
     },
     "abort": {
       "native_api_unavailable": "Native mobile API is not available for this Dolphin entry.",
       "no_schedules": "No schedules are currently configured on this Dolphin account.",
       "schedule_not_found": "The selected schedule could not be found.",
+      "schedule_mode_changed": "The device's schedule mode changed. Please reopen the form and try again.",
       "schedule_added": "Schedule added successfully.",
       "schedule_updated": "Schedule updated successfully.",
       "schedule_deleted": "Schedule deleted successfully."
@@ -168,6 +235,108 @@
     "delete_schedule": {
       "name": "Delete schedule",
       "description": "Delete an existing Dolphin boiler schedule.",
+      "fields": {
+        "schedule_id": {
+          "name": "Schedule ID",
+          "description": "Identifier of the schedule to delete."
+        },
+        "device_name": {
+          "name": "Device name",
+          "description": "Dolphin device identifier (optional when only one device is configured)."
+        }
+      }
+    },
+    "set_fixed_schedule": {
+      "name": "Set fixed-temperature schedule",
+      "description": "Create a new Dolphin fixed-temperature period schedule.",
+      "fields": {
+        "device_name": {
+          "name": "Device name",
+          "description": "Dolphin device identifier (optional when only one device is configured)."
+        },
+        "begin_time": {
+          "name": "Begin time",
+          "description": "Scheduled start time in HH:MM or HH:MM:SS (24-hour format)."
+        },
+        "end_time": {
+          "name": "End time",
+          "description": "Scheduled end time in HH:MM or HH:MM:SS (24-hour format; required unless target_time_only is true)."
+        },
+        "target_time_only": {
+          "name": "Target time only",
+          "description": "Heat to target temperature by begin_time using an automatic 1-minute window and target-on-start enabled."
+        },
+        "days": {
+          "name": "Days",
+          "description": "Days of the week for recurring schedules (required unless is_once is true)."
+        },
+        "is_once": {
+          "name": "Run once",
+          "description": "Run the schedule once instead of repeating weekly."
+        },
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target water temperature (20–71°C)."
+        },
+        "trigger_threshold": {
+          "name": "Trigger threshold",
+          "description": "Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target)."
+        },
+        "is_target_on_start": {
+          "name": "Target on start",
+          "description": "Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true)."
+        }
+      }
+    },
+    "edit_fixed_schedule": {
+      "name": "Edit fixed-temperature schedule",
+      "description": "Update an existing Dolphin fixed-temperature period schedule.",
+      "fields": {
+        "schedule_id": {
+          "name": "Schedule ID",
+          "description": "Identifier of the schedule to update."
+        },
+        "device_name": {
+          "name": "Device name",
+          "description": "Dolphin device identifier (optional when only one device is configured)."
+        },
+        "begin_time": {
+          "name": "Begin time",
+          "description": "Scheduled start time in HH:MM or HH:MM:SS (24-hour format)."
+        },
+        "end_time": {
+          "name": "End time",
+          "description": "Scheduled end time in HH:MM or HH:MM:SS (24-hour format; required unless target_time_only is true)."
+        },
+        "target_time_only": {
+          "name": "Target time only",
+          "description": "Heat to target temperature by begin_time using an automatic 1-minute window and target-on-start enabled."
+        },
+        "days": {
+          "name": "Days",
+          "description": "Days of the week for recurring schedules (required unless is_once is true)."
+        },
+        "is_once": {
+          "name": "Run once",
+          "description": "Run the schedule once instead of repeating weekly."
+        },
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target water temperature (20–71°C)."
+        },
+        "trigger_threshold": {
+          "name": "Trigger threshold",
+          "description": "Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target)."
+        },
+        "is_target_on_start": {
+          "name": "Target on start",
+          "description": "Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true)."
+        }
+      }
+    },
+    "delete_fixed_schedule": {
+      "name": "Delete fixed-temperature schedule",
+      "description": "Delete an existing Dolphin fixed-temperature period schedule.",
       "fields": {
         "schedule_id": {
           "name": "Schedule ID",

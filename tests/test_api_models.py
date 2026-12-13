@@ -9,13 +9,20 @@ import pytest
 from custom_components.dolphin_boiler.API.models import (
     TIMER_ACTIVE_VALUE,
     TIMER_DAY_SEPARATOR,
+    TIMER_KEY_BEGIN_TIME,
     TIMER_KEY_DAY,
+    TIMER_KEY_END_TIME,
     TIMER_KEY_ID,
     TIMER_KEY_IS_ACTIVE,
+    TIMER_KEY_IS_ONCE,
+    TIMER_KEY_IS_TARGET_ON_START,
     TIMER_KEY_LABEL,
     TIMER_KEY_QUANTITY,
+    TIMER_KEY_TEMPERATURE,
     TIMER_KEY_TIME,
+    TIMER_KEY_TRIGGER_THRESHOLD,
     Device,
+    FixedTemperatureTimer,
     Timer,
     User,
     _to_float,
@@ -324,6 +331,212 @@ class TestTimer:
         )
 
 
+class TestFixedTemperatureTimer:
+    """Tests for FixedTemperatureTimer dataclass and from_dict parser."""
+
+    def test_from_dict_full_recurring_timer(self) -> None:
+        timer = FixedTemperatureTimer.from_dict(
+            {
+                "ID": " 201 ",
+                "isActive": "1",
+                "beginTime": " 07:00 ",
+                "endTime": " 08:30 ",
+                "day": "Sun, Tue , Thu",
+                "isOnce": "0",
+                "isTargetOnStart": "1",
+                "triggerThreshold": "5",
+                "temperature": "52",
+                "label": " Morning Heat ",
+            }
+        )
+
+        assert timer == FixedTemperatureTimer(
+            id="201",
+            is_active=True,
+            begin_time="07:00",
+            end_time="08:30",
+            days=["Sun", "Tue", "Thu"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=5,
+            temperature=52,
+            label="Morning Heat",
+        )
+
+    def test_from_dict_is_once_preserves_seven_day_list(self) -> None:
+        timer = FixedTemperatureTimer.from_dict(
+            {
+                "ID": 55,
+                "isActive": "1",
+                "beginTime": "06:30",
+                "endTime": "06:31",
+                "day": "Sun,Mon,Tue,Wed,Thu,Fri,Sat",
+                "isOnce": "1",
+                "isTargetOnStart": "1",
+                "triggerThreshold": 0,
+                "temperature": 50,
+            }
+        )
+
+        assert timer is not None
+        assert timer.id == "55"
+        assert timer.is_once is True
+        assert timer.days == ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+    def test_from_dict_minimal_keys(self) -> None:
+        timer = FixedTemperatureTimer.from_dict({"ID": "9"})
+
+        assert timer == FixedTemperatureTimer(
+            id="9",
+            is_active=False,
+            begin_time="",
+            end_time="",
+            days=[],
+            is_once=False,
+            is_target_on_start=False,
+            trigger_threshold=0,
+            temperature=None,
+            label="",
+        )
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"ID": None, "beginTime": "07:00"},
+            {"ID": "", "beginTime": "07:00"},
+            {"ID": "   ", "beginTime": "07:00"},
+            {"ID": True, "beginTime": "07:00"},
+            {"ID": False, "beginTime": "07:00"},
+            {"ID": 1.5, "beginTime": "07:00"},
+            {"ID": ["1"], "beginTime": "07:00"},
+            {"ID": {"nested": "1"}, "beginTime": "07:00"},
+        ],
+    )
+    def test_from_dict_missing_or_invalid_id_returns_none(
+        self, payload: dict[str, Any]
+    ) -> None:
+        assert FixedTemperatureTimer.from_dict(payload) is None
+
+    def test_from_dict_non_dict_returns_none(self) -> None:
+        assert FixedTemperatureTimer.from_dict("not-a-dict") is None  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        ("field", "attr", "raw_value", "expected"),
+        [
+            ("isActive", "is_active", "1", True),
+            ("isActive", "is_active", " 1 ", True),
+            ("isActive", "is_active", 1, True),
+            ("isActive", "is_active", True, True),
+            ("isActive", "is_active", "0", False),
+            ("isActive", "is_active", 0, False),
+            ("isActive", "is_active", False, False),
+            ("isActive", "is_active", None, False),
+            ("isActive", "is_active", "true", False),
+            ("isTargetOnStart", "is_target_on_start", "1", True),
+            ("isTargetOnStart", "is_target_on_start", 1, True),
+            ("isTargetOnStart", "is_target_on_start", True, True),
+            ("isTargetOnStart", "is_target_on_start", "0", False),
+            ("isTargetOnStart", "is_target_on_start", 0, False),
+            ("isTargetOnStart", "is_target_on_start", False, False),
+            ("isTargetOnStart", "is_target_on_start", None, False),
+            ("isTargetOnStart", "is_target_on_start", "yes", False),
+            ("isOnce", "is_once", "1", True),
+            ("isOnce", "is_once", True, True),
+            ("isOnce", "is_once", "0", False),
+            ("isOnce", "is_once", False, False),
+            ("isOnce", "is_once", None, False),
+        ],
+    )
+    def test_from_dict_boolean_flag_variants(
+        self, field: str, attr: str, raw_value: Any, expected: bool
+    ) -> None:
+        timer = FixedTemperatureTimer.from_dict({"ID": "1", field: raw_value})
+        assert timer is not None
+        assert getattr(timer, attr) is expected
+
+    @pytest.mark.parametrize(
+        ("raw_threshold", "expected"),
+        [
+            (0, 0),
+            (10, 10),
+            ("15", 15),
+            (" 20 ", 20),
+            (None, 0),
+            ("", 0),
+            ("abc", 0),
+            ("4.5", 0),
+            (4.5, 0),
+            (True, 0),
+            (False, 0),
+        ],
+    )
+    def test_from_dict_trigger_threshold_parsing_and_fallback(
+        self, raw_threshold: Any, expected: int
+    ) -> None:
+        timer = FixedTemperatureTimer.from_dict(
+            {"ID": "1", "triggerThreshold": raw_threshold}
+        )
+        assert timer is not None
+        assert timer.trigger_threshold == expected
+
+    @pytest.mark.parametrize(
+        ("raw_temperature", "expected"),
+        [
+            (55, 55),
+            (" 48 ", 48),
+            (None, None),
+            ("", None),
+            ("abc", None),
+            ("50.5", None),
+            (50.5, None),
+            (True, None),
+            (False, None),
+        ],
+    )
+    def test_from_dict_temperature_parsing(
+        self, raw_temperature: Any, expected: int | None
+    ) -> None:
+        timer = FixedTemperatureTimer.from_dict(
+            {"ID": "1", "temperature": raw_temperature}
+        )
+        assert timer is not None
+        assert timer.temperature == expected
+
+    def test_fixed_timer_protocol_constants(self) -> None:
+        assert TIMER_KEY_BEGIN_TIME == "beginTime"
+        assert TIMER_KEY_END_TIME == "endTime"
+        assert TIMER_KEY_IS_ONCE == "isOnce"
+        assert TIMER_KEY_IS_TARGET_ON_START == "isTargetOnStart"
+        assert TIMER_KEY_TRIGGER_THRESHOLD == "triggerThreshold"
+        assert TIMER_KEY_TEMPERATURE == "temperature"
+
+        payload = {
+            TIMER_KEY_ID: "300",
+            TIMER_KEY_IS_ACTIVE: TIMER_ACTIVE_VALUE,
+            TIMER_KEY_BEGIN_TIME: "08:00",
+            TIMER_KEY_END_TIME: "09:00",
+            TIMER_KEY_DAY: f"Mon{TIMER_DAY_SEPARATOR}Wed",
+            TIMER_KEY_IS_ONCE: "0",
+            TIMER_KEY_IS_TARGET_ON_START: "1",
+            TIMER_KEY_TRIGGER_THRESHOLD: "3",
+            TIMER_KEY_TEMPERATURE: "55",
+            TIMER_KEY_LABEL: "Weekday",
+        }
+        assert FixedTemperatureTimer.from_dict(payload) == FixedTemperatureTimer(
+            id="300",
+            is_active=True,
+            begin_time="08:00",
+            end_time="09:00",
+            days=["Mon", "Wed"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=3,
+            temperature=55,
+            label="Weekday",
+        )
+
+
 class TestUser:
     """Tests for User model initialization and parsing."""
 
@@ -399,6 +612,8 @@ class TestDevice:
         assert device.fixedTemperature is False
         assert device.estimatedTargetTime is None
         assert device.timers == {}
+        assert device.is_fixed_temperature_enabled is False
+        assert device.fixed_timers == {}
 
     def test_canonical_payload_parsing(self) -> None:
         payload = make_main_screen_data()
@@ -413,6 +628,8 @@ class TestDevice:
         assert device.fixedTemperature is False
         assert device.estimatedTargetTime is None
         assert device.timers == {}
+        assert device.is_fixed_temperature_enabled is False
+        assert device.fixed_timers == {}
 
     def test_timers_dict_is_isolated_per_device_and_preserved_on_update(self) -> None:
         first = Device()
@@ -420,11 +637,28 @@ class TestDevice:
         sample_timer = Timer(
             id="1", is_active=True, time="07:00:00", days=["1"], quantity=30
         )
+        sample_fixed = FixedTemperatureTimer(
+            id="f1",
+            is_active=True,
+            begin_time="07:00",
+            end_time="08:00",
+            days=["Sun"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=4,
+            temperature=50,
+        )
         first.timers["1"] = sample_timer
+        first.fixed_timers["f1"] = sample_fixed
+        first.is_fixed_temperature_enabled = True
 
         assert second.timers == {}
+        assert second.fixed_timers == {}
+        assert second.is_fixed_temperature_enabled is False
         first.update_from_dict(MAIN_SCREEN_HEATING)
         assert first.timers == {"1": sample_timer}
+        assert first.fixed_timers == {"f1": sample_fixed}
+        assert first.is_fixed_temperature_enabled is True
 
     def test_heating_shabbat_and_fixed_temperature_flags(self) -> None:
         heating = Device(MAIN_SCREEN_HEATING)

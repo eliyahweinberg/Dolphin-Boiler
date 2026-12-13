@@ -16,6 +16,7 @@ from homeassistant.const import (
     STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
+    EntityCategory,
     Platform,
 )
 from homeassistant.core import HomeAssistant
@@ -26,23 +27,36 @@ from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin_boiler.API.dolphin_native import (
+    ENDPOINT_DISABLE_FIXED_TEMPERATURE,
+    ENDPOINT_DISABLE_FIXED_TIMER,
     ENDPOINT_DISABLE_TIMER,
+    ENDPOINT_ENABLE_FIXED_TEMPERATURE,
+    ENDPOINT_ENABLE_FIXED_TIMER,
     ENDPOINT_ENABLE_TIMER,
+    ENDPOINT_GET_FIXED_TIMERS,
+    ENDPOINT_GET_SETTINGS,
     ENDPOINT_GET_TIMERS,
     ENDPOINT_LOGIN,
 )
-from custom_components.dolphin_boiler.API.models import Timer
+from custom_components.dolphin_boiler.API.models import FixedTemperatureTimer, Timer
 from custom_components.dolphin_boiler.const import (
+    ATTR_BEGIN_TIME,
     ATTR_DAYS,
+    ATTR_END_TIME,
     ATTR_IS_ONCE,
+    ATTR_IS_TARGET_ON_START,
     ATTR_LABEL,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
+    ATTR_TEMPERATURE,
     ATTR_TIME,
+    ATTR_TRIGGER_THRESHOLD,
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
+    FIXED_SCHEDULE_UNIQUE_ID_MARKER,
+    FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
     LEGACY_TIMER_UNIQUE_ID_MARKER,
     SCHEDULE_UNIQUE_ID_MARKER,
 )
@@ -50,6 +64,8 @@ from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from custom_components.dolphin_boiler.switch import (
     DropSwitch,
     FixedTemperature,
+    FixedTemperatureScheduleModeSwitch,
+    FixedTemperatureTimerSwitch,
     ShabbatSwitch,
     TimerSwitch,
     async_setup_entry,
@@ -397,10 +413,48 @@ def _timer_entity_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
     return f"switch.{device.lower()}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
 
 
+def _fixed_timer_payload(
+    timer_id: str,
+    *,
+    is_active: str = "1",
+    begin_time: str = "07:00",
+    end_time: str = "07:26",
+    day: str = "Sun,Mon,Tue,Wed,Thu,Fri,Sat",
+    is_once: str = "0",
+    is_target_on_start: str = "1",
+    trigger_threshold: str = "4",
+    temperature: str = "50",
+    label: str = "Morning",
+) -> dict[str, Any]:
+    return {
+        "ID": timer_id,
+        "isActive": is_active,
+        "beginTime": begin_time,
+        "endTime": end_time,
+        "day": day,
+        "isOnce": is_once,
+        "isTargetOnStart": is_target_on_start,
+        "triggerThreshold": trigger_threshold,
+        "temperature": temperature,
+        "label": label,
+    }
+
+
+def _fixed_timer_entity_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
+    return f"switch.{device.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
+
+
+def _mode_entity_id(device: str = DEVICE_ID_PRIMARY) -> str:
+    return f"switch.{device.lower()}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+
+
 async def _setup_native_entry(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
     timers: list[dict[str, Any]],
+    *,
+    settings: dict[str, Any] | None = None,
+    fixed_timers: list[dict[str, Any]] | None = None,
 ) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -414,7 +468,17 @@ async def _setup_native_entry(
     fake_dolphin_cloud.set_error(
         ENDPOINT_LOGIN, (200, json.dumps({"sessionToken": "native-token"}))
     )
+    resolved_settings = (
+        settings if settings is not None else {"isFixedTemperatureEnabled": "0"}
+    )
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_SETTINGS, (200, json.dumps(resolved_settings))
+    )
     fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps(timers)))
+    if fixed_timers is not None:
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS, (200, json.dumps(fixed_timers))
+        )
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
@@ -449,6 +513,8 @@ async def test_timer_switch_not_created_when_native_api_disabled(
     await hass.async_block_till_done()
 
     assert hass.states.get(_timer_entity_id("999")) is None
+    assert hass.states.get(_mode_entity_id()) is None
+    assert hass.states.get(_fixed_timer_entity_id("999")) is None
 
 
 async def test_timer_switch_registration_attributes_and_toggling(
@@ -985,6 +1051,10 @@ async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
             ENDPOINT_LOGIN, (200, json.dumps({"sessionToken": "native-token"}))
         )
         cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        cloud.set_error(
             ENDPOINT_GET_TIMERS,
             (200, json.dumps([_timer_payload("102", label="Evening")])),
         )
@@ -1146,3 +1216,430 @@ def test_format_schedule_days_edge_cases(
 ) -> None:
     """format_schedule_days normalizes case, duplicates, runs, empty, and unknowns."""
     assert format_schedule_days(days, is_once=is_once) == expected
+
+
+async def test_fixed_temp_schedule_mode_switch_lifecycle_and_availability(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FixedTemperatureScheduleModeSwitch exposes CONFIG switch, toggles, and gates."""
+    entry = await _setup_native_entry(
+        hass,
+        fake_dolphin_cloud,
+        timers=[],
+        settings={"isFixedTemperatureEnabled": "0"},
+    )
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        ent_reg = er.async_get(hass)
+        entity_id = _mode_entity_id()
+        reg_entry = ent_reg.async_get(entity_id)
+        assert reg_entry is not None
+        assert reg_entry.unique_id == (
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+            f"{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+        )
+        assert reg_entry.entity_category is EntityCategory.CONFIG
+
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == STATE_OFF
+        assert state.attributes["icon"] == "mdi:calendar-clock"
+
+        # Turn ON calls enableFixedTemperature.php and refreshes coordinator.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_ENABLE_FIXED_TEMPERATURE, (200, json.dumps({"Success": "done"}))
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS, (200, json.dumps([]))
+        )
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: entity_id},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_FIXED_TEMPERATURE)) == 1
+        assert hass.states.get(entity_id).state == STATE_ON  # type: ignore[union-attr]
+
+        # Failure on disable raises HomeAssistantError and keeps state ON.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_DISABLE_FIXED_TEMPERATURE, (500, HTML_ERROR_BODY)
+        )
+        with pytest.raises(
+            HomeAssistantError,
+            match=(
+                "Failed to disable fixed temperature schedule mode "
+                f"for '{DEVICE_ID_PRIMARY}'"
+            ),
+        ):
+            await hass.services.async_call(
+                SWITCH_DOMAIN,
+                SERVICE_TURN_OFF,
+                {ATTR_ENTITY_ID: entity_id},
+                blocking=True,
+            )
+        await hass.async_block_till_done()
+        assert hass.states.get(entity_id).state == STATE_ON  # type: ignore[union-attr]
+
+        # Turn OFF succeeds and refreshes coordinator.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_DISABLE_FIXED_TEMPERATURE, (200, json.dumps({"Success": "done"}))
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: entity_id},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert (
+            len(fake_dolphin_cloud.get_calls(ENDPOINT_DISABLE_FIXED_TEMPERATURE)) == 2
+        )
+        assert hass.states.get(entity_id).state == STATE_OFF  # type: ignore[union-attr]
+
+        # Failure on enable raises HomeAssistantError and keeps state OFF.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_ENABLE_FIXED_TEMPERATURE, (500, HTML_ERROR_BODY)
+        )
+        with pytest.raises(
+            HomeAssistantError,
+            match=(
+                "Failed to enable fixed temperature schedule mode "
+                f"for '{DEVICE_ID_PRIMARY}'"
+            ),
+        ):
+            await hass.services.async_call(
+                SWITCH_DOMAIN,
+                SERVICE_TURN_ON,
+                {ATTR_ENTITY_ID: entity_id},
+                blocking=True,
+            )
+        await hass.async_block_till_done()
+        assert hass.states.get(entity_id).state == STATE_OFF  # type: ignore[union-attr]
+
+        # Direct availability & guard checks for settings_synced / native_api_enabled.
+        mode_switch = FixedTemperatureScheduleModeSwitch(
+            hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
+        )
+        monkeypatch.setattr(mode_switch, "async_write_ha_state", lambda: None)
+        assert mode_switch.available is True
+
+        coordinator.settings_synced.discard(DEVICE_ID_PRIMARY)
+        assert mode_switch.available is False
+
+        coordinator.settings_synced.add(DEVICE_ID_PRIMARY)
+        coordinator.native_api = None
+        assert mode_switch.available is False
+        assert mode_switch.is_on is False
+        await mode_switch.async_turn_on()
+        await mode_switch.async_turn_off()
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_fixed_timer_switch_naming_attributes_and_toggling(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FixedTemperatureTimerSwitch formats names, attributes, F units, and toggles."""
+    # DEFAULT_SHOWER_TEMPERATURES = (38, 44, 50, 56, 62, 68) -> 50°C is 3shw.
+    initial_fixed = [
+        _fixed_timer_payload(
+            "201",
+            is_active="1",
+            begin_time="07:00",
+            end_time="07:26",
+            day="Sun,Mon,Tue,Wed,Thu,Fri,Sat",
+            is_once="0",
+            is_target_on_start="1",
+            trigger_threshold="4",
+            temperature="50",
+            label="RangeDaily",
+        ),
+        _fixed_timer_payload(
+            "202",
+            is_active="0",
+            begin_time="23:59",
+            end_time="00:00",
+            day="Sun,Mon,Tue,Wed,Thu,Fri,Sat",
+            is_once="1",
+            is_target_on_start="1",
+            trigger_threshold="0",
+            temperature="50",
+            label="",
+        ),
+    ]
+    entry = await _setup_native_entry(
+        hass,
+        fake_dolphin_cloud,
+        timers=[],
+        settings={"isFixedTemperatureEnabled": "1"},
+        fixed_timers=initial_fixed,
+    )
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        ent_reg = er.async_get(hass)
+
+        e1 = _fixed_timer_entity_id("201")
+        e2 = _fixed_timer_entity_id("202")
+        reg1 = ent_reg.async_get(e1)
+        assert reg1 is not None
+        assert reg1.unique_id == (
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}"
+            f"{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201"
+        )
+
+        s1 = hass.states.get(e1)
+        s2 = hass.states.get(e2)
+        assert s1 is not None
+        assert s2 is not None
+        assert s1.state == STATE_ON
+        assert s2.state == STATE_OFF
+        assert s1.attributes["icon"] == "mdi:timer-outline"
+        assert s1.attributes["friendly_name"] in {
+            "07:00-07:26 3shw Daily · 50°",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:00-07:26 3shw Daily · 50°",
+        }
+        # 23:59 -> 00:00 is a 1-min window, and isOnce="1" overrides 7-day list!
+        assert s2.attributes["friendly_name"] in {
+            "23:59 3shw Once · 50°",
+            f"{DEVICE_NICKNAME_PRIMARY} 23:59 3shw Once · 50°",
+        }
+        assert s1.attributes[ATTR_SCHEDULE_ID] == "201"
+        assert s1.attributes[ATTR_BEGIN_TIME] == "07:00"
+        assert s1.attributes[ATTR_END_TIME] == "07:26"
+        assert s1.attributes[ATTR_DAYS] == [
+            "Sun",
+            "Mon",
+            "Tue",
+            "Wed",
+            "Thu",
+            "Fri",
+            "Sat",
+        ]
+        assert s1.attributes[ATTR_IS_ONCE] is False
+        assert s1.attributes[ATTR_TEMPERATURE] == 50
+        assert s1.attributes[ATTR_TRIGGER_THRESHOLD] == 4
+        assert s1.attributes[ATTR_IS_TARGET_ON_START] is True
+        assert s1.attributes[ATTR_LABEL] == "RangeDaily"
+
+        # Fahrenheit unit conversion
+        hass.config.units = US_CUSTOMARY_SYSTEM
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        s1_f = hass.states.get(e1)
+        assert s1_f is not None
+        # 50°C == 122°F
+        assert s1_f.attributes["friendly_name"] in {
+            "07:00-07:26 3shw Daily · 122°",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:00-07:26 3shw Daily · 122°",
+        }
+
+        # Failed disableFixedTemperatureTimer raises HomeAssistantError
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_DISABLE_FIXED_TIMER, (500, HTML_ERROR_BODY)
+        )
+        with pytest.raises(
+            HomeAssistantError, match="Failed to disable schedule '201'"
+        ):
+            await hass.services.async_call(
+                SWITCH_DOMAIN,
+                SERVICE_TURN_OFF,
+                {ATTR_ENTITY_ID: e1},
+                blocking=True,
+            )
+        await hass.async_block_till_done()
+        assert hass.states.get(e1).state == STATE_ON  # type: ignore[union-attr]
+
+        # Successful disable / enable
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_DISABLE_FIXED_TIMER, (200, json.dumps({"Success": "done"}))
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [_fixed_timer_payload("201", is_active="0"), initial_fixed[1]]
+                ),
+            ),
+        )
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: e1},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get(e1).state == STATE_OFF  # type: ignore[union-attr]
+
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_ENABLE_FIXED_TIMER, (200, json.dumps({"Success": "done"}))
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [_fixed_timer_payload("201", is_active="1"), initial_fixed[1]]
+                ),
+            ),
+        )
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: e1},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        enable_call = fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_FIXED_TIMER)[-1]
+        assert enable_call.data is not None
+        assert enable_call.data["ID"] == "201"
+        assert enable_call.data["appVersion"] == "3.6"
+        assert hass.states.get(e1).state == STATE_ON  # type: ignore[union-attr]
+
+        # Missing/blank fixed timer falls back to timer_id.
+        missing_switch = FixedTemperatureTimerSwitch(
+            hass=hass,
+            coordinator=coordinator,
+            device=DEVICE_ID_PRIMARY,
+            timer_id="999",
+        )
+        monkeypatch.setattr(missing_switch, "async_write_ha_state", lambda: None)
+        assert missing_switch.name == "999"
+        assert missing_switch.available is False
+        assert missing_switch.extra_state_attributes == {}
+
+        coordinator.data[DEVICE_ID_PRIMARY].fixed_timers["999"] = (
+            FixedTemperatureTimer(
+                id="999",
+                is_active=True,
+                begin_time="",
+                end_time="",
+                days=[],
+                is_once=False,
+                is_target_on_start=False,
+                trigger_threshold=0,
+                temperature=None,
+            )
+        )
+        assert missing_switch.name == "999"
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_fixed_and_regular_entity_registry_pruning_on_startup_and_mode_switch(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Startup and live mode switches prune inactive-mode timer entities."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=TEST_USERNAME,
+        unique_id=TEST_USERNAME.lower(),
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options={CONF_ENABLE_NATIVE_API: True},
+        entry_id="dolphin_mode_prune_test",
+    )
+    entry.add_to_hass(hass)
+    ent_reg = er.async_get(hass)
+
+    stale_regular = ent_reg.async_get_or_create(
+        Platform.SWITCH,
+        DOMAIN,
+        f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
+        config_entry=entry,
+        suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_schedule_101",
+    )
+    stale_fixed = ent_reg.async_get_or_create(
+        Platform.SWITCH,
+        DOMAIN,
+        f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}299",
+        config_entry=entry,
+        suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_299",
+    )
+    kept_fixed = ent_reg.async_get_or_create(
+        Platform.SWITCH,
+        DOMAIN,
+        f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201",
+        config_entry=entry,
+        suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_201",
+    )
+
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_LOGIN, (200, json.dumps({"sessionToken": "native-token"}))
+    )
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_SETTINGS,
+        (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+    )
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_FIXED_TIMERS,
+        (200, json.dumps([_fixed_timer_payload("201")])),
+    )
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_TIMERS,
+        (200, json.dumps([_timer_payload("101")])),
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        # Startup in fixed mode pruned stale regular and stale fixed entities.
+        assert ent_reg.async_get(stale_regular.entity_id) is None
+        assert ent_reg.async_get(stale_fixed.entity_id) is None
+        assert ent_reg.async_get(kept_fixed.entity_id) is not None
+        assert hass.states.get(_fixed_timer_entity_id("201")) is not None
+        assert hass.states.get(_timer_entity_id("101")) is None
+
+        # Toggle mode switch OFF -> switches to regular mode, prunes 201, adds 101.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_DISABLE_FIXED_TEMPERATURE, (200, json.dumps({"Success": "done"}))
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: _mode_entity_id()},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+        assert ent_reg.async_get(_fixed_timer_entity_id("201")) is None
+        assert hass.states.get(_fixed_timer_entity_id("201")) is None
+        assert ent_reg.async_get(_timer_entity_id("101")) is not None
+        assert hass.states.get(_timer_entity_id("101")) is not None
+
+        # Refresh back into fixed mode -> prunes 101 and re-adds 201.
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert ent_reg.async_get(_timer_entity_id("101")) is None
+        assert hass.states.get(_timer_entity_id("101")) is None
+        assert ent_reg.async_get(_fixed_timer_entity_id("201")) is not None
+        assert hass.states.get(_fixed_timer_entity_id("201")) is not None
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

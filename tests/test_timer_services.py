@@ -17,27 +17,45 @@ from homeassistant.helpers import service as ha_service
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin_boiler.API.dolphin_native import (
+    ENDPOINT_DELETE_FIXED_TIMER,
     ENDPOINT_DELETE_TIMER,
+    ENDPOINT_EDIT_FIXED_TIMER,
     ENDPOINT_EDIT_TIMER,
+    ENDPOINT_GET_FIXED_TIMERS,
+    ENDPOINT_GET_SETTINGS,
     ENDPOINT_GET_TIMERS,
     ENDPOINT_LOGIN,
+    ENDPOINT_SET_FIXED_TIMER,
     ENDPOINT_SET_TIMER,
 )
 from custom_components.dolphin_boiler.const import (
+    ATTR_BEGIN_TIME,
     ATTR_DAYS,
     ATTR_DEVICE_NAME,
+    ATTR_END_TIME,
     ATTR_IS_ONCE,
+    ATTR_IS_TARGET_ON_START,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
+    ATTR_TARGET_TIME_ONLY,
+    ATTR_TEMPERATURE,
     ATTR_TIME,
+    ATTR_TRIGGER_THRESHOLD,
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
+    FIXED_SCHEDULE_UNIQUE_ID_MARKER,
     MAX_TEMP,
+    MAX_TRIGGER_THRESHOLD,
+    MIN_TEMP,
+    MIN_TRIGGER_THRESHOLD,
     SCHEDULE_UNIQUE_ID_MARKER,
+    SERVICE_DELETE_FIXED_SCHEDULE,
     SERVICE_DELETE_SCHEDULE,
+    SERVICE_EDIT_FIXED_SCHEDULE,
     SERVICE_EDIT_SCHEDULE,
+    SERVICE_SET_FIXED_SCHEDULE,
     SERVICE_SET_SCHEDULE,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
@@ -82,6 +100,43 @@ def _timer_dict(
     }
 
 
+def _fixed_timer_dict(
+    timer_id: str = "201",
+    *,
+    is_active: str = "1",
+    begin_time: str = "07:00",
+    end_time: str = "09:00",
+    day: str = "Sun,Tue",
+    is_once: str = "0",
+    is_target_on_start: str = "1",
+    trigger_threshold: str = "5",
+    temperature: str = "50",
+    label: str = "Morning",
+) -> dict[str, Any]:
+    return {
+        "ID": timer_id,
+        "isActive": is_active,
+        "beginTime": begin_time,
+        "endTime": end_time,
+        "day": day,
+        "isOnce": is_once,
+        "isTargetOnStart": is_target_on_start,
+        "triggerThreshold": trigger_threshold,
+        "temperature": temperature,
+        "label": label,
+    }
+
+
+_ALL_SCHEDULE_SERVICES = (
+    SERVICE_SET_SCHEDULE,
+    SERVICE_EDIT_SCHEDULE,
+    SERVICE_DELETE_SCHEDULE,
+    SERVICE_SET_FIXED_SCHEDULE,
+    SERVICE_EDIT_FIXED_SCHEDULE,
+    SERVICE_DELETE_FIXED_SCHEDULE,
+)
+
+
 async def _setup_entry(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
@@ -90,6 +145,8 @@ async def _setup_entry(
     username: str = TEST_USERNAME,
     enable_native_api: bool = True,
     timers: list[dict[str, Any]] | None = None,
+    fixed_mode: bool = False,
+    fixed_timers: list[dict[str, Any]] | None = None,
 ) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -103,9 +160,22 @@ async def _setup_entry(
     if enable_native_api:
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
         fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (
+                200,
+                json.dumps(
+                    {"isFixedTemperatureEnabled": "1" if fixed_mode else "0"}
+                ),
+            ),
+        )
+        fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
             (200, json.dumps([_timer_dict()] if timers is None else timers)),
         )
+        if fixed_timers is not None:
+            fake_dolphin_cloud.set_error(
+                ENDPOINT_GET_FIXED_TIMERS, (200, json.dumps(fixed_timers))
+            )
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
@@ -125,27 +195,23 @@ async def test_services_registered_described_and_removed_on_last_unload(
         hass, fake_dolphin_cloud, entry_id="entry_2", username="user2@example.com"
     )
 
-    for svc in (SERVICE_SET_SCHEDULE, SERVICE_EDIT_SCHEDULE, SERVICE_DELETE_SCHEDULE):
+    for svc in _ALL_SCHEDULE_SERVICES:
         assert hass.services.has_service(DOMAIN, svc)
 
     descriptions = await ha_service.async_get_all_descriptions(hass)
     assert DOMAIN in descriptions
-    assert set(descriptions[DOMAIN]) >= {
-        SERVICE_SET_SCHEDULE,
-        SERVICE_EDIT_SCHEDULE,
-        SERVICE_DELETE_SCHEDULE,
-    }
+    assert set(descriptions[DOMAIN]) >= set(_ALL_SCHEDULE_SERVICES)
 
     # Unloading first entry preserves domain services while second entry remains.
     assert await hass.config_entries.async_unload(entry1.entry_id)
     await hass.async_block_till_done()
-    for svc in (SERVICE_SET_SCHEDULE, SERVICE_EDIT_SCHEDULE, SERVICE_DELETE_SCHEDULE):
+    for svc in _ALL_SCHEDULE_SERVICES:
         assert hass.services.has_service(DOMAIN, svc)
 
     # Unloading last entry removes all domain schedule services.
     assert await hass.config_entries.async_unload(entry2.entry_id)
     await hass.async_block_till_done()
-    for svc in (SERVICE_SET_SCHEDULE, SERVICE_EDIT_SCHEDULE, SERVICE_DELETE_SCHEDULE):
+    for svc in _ALL_SCHEDULE_SERVICES:
         assert not hass.services.has_service(DOMAIN, svc)
 
 
@@ -350,6 +416,28 @@ async def test_services_raise_when_native_api_disabled(
             },
         ),
         (SERVICE_DELETE_SCHEDULE, {ATTR_SCHEDULE_ID: "101"}),
+        (
+            SERVICE_SET_FIXED_SCHEDULE,
+            {
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_END_TIME: "09:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 4,
+            },
+        ),
+        (
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "201",
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_END_TIME: "09:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 4,
+            },
+        ),
+        (SERVICE_DELETE_FIXED_SCHEDULE, {ATTR_SCHEDULE_ID: "201"}),
     ):
         with pytest.raises(
             ServiceValidationError,
@@ -866,3 +954,653 @@ def test_services_yaml_and_translations_quantity_metadata() -> None:
         )
         assert "1–6" in yaml_qty["description"]
         assert "37–71°C" in yaml_qty["description"]
+
+    for svc in (SERVICE_SET_FIXED_SCHEDULE, SERVICE_EDIT_FIXED_SCHEDULE):
+        yaml_fields = services_yaml[svc]["fields"]
+        strings_fields = strings_json["services"][svc]["fields"]
+        en_fields = en_json["services"][svc]["fields"]
+
+        assert yaml_fields["temperature"]["selector"]["number"]["min"] == MIN_TEMP
+        assert yaml_fields["temperature"]["selector"]["number"]["max"] == MAX_TEMP
+        assert (
+            yaml_fields["trigger_threshold"]["selector"]["number"]["min"]
+            == MIN_TRIGGER_THRESHOLD
+        )
+        assert (
+            yaml_fields["trigger_threshold"]["selector"]["number"]["max"]
+            == MAX_TRIGGER_THRESHOLD
+        )
+        for field_name in yaml_fields:
+            assert (
+                yaml_fields[field_name]["name"]
+                == strings_fields[field_name]["name"]
+                == en_fields[field_name]["name"]
+            )
+            assert (
+                yaml_fields[field_name]["description"]
+                == strings_fields[field_name]["description"]
+                == en_fields[field_name]["description"]
+            )
+
+    yaml_del = services_yaml[SERVICE_DELETE_FIXED_SCHEDULE]["fields"]
+    strings_del = strings_json["services"][SERVICE_DELETE_FIXED_SCHEDULE]["fields"]
+    en_del = en_json["services"][SERVICE_DELETE_FIXED_SCHEDULE]["fields"]
+    for field_name in yaml_del:
+        assert (
+            yaml_del[field_name]["name"]
+            == strings_del[field_name]["name"]
+            == en_del[field_name]["name"]
+        )
+        assert (
+            yaml_del[field_name]["description"]
+            == strings_del[field_name]["description"]
+            == en_del[field_name]["description"]
+        )
+
+
+async def test_fixed_schedule_services_end_to_end(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """set/edit/delete_fixed_schedule work with target_time_only and dt_time."""
+    entry = await _setup_entry(
+        hass, fake_dolphin_cloud, fixed_mode=True, fixed_timers=[]
+    )
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_DELETE_FIXED_TIMER, _done_ok())
+
+        # 1. Range schedule with overnight window & dt_time inputs
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _fixed_timer_dict(
+                            "201",
+                            begin_time="22:00",
+                            end_time="06:00",
+                            day="Sun,Tue",
+                            is_target_on_start="0",
+                            trigger_threshold="0",
+                            temperature=str(MIN_TEMP),
+                        )
+                    ]
+                ),
+            ),
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_FIXED_SCHEDULE,
+            {
+                ATTR_BEGIN_TIME: dt_time(22, 0),
+                ATTR_END_TIME: dt_time(6, 0),
+                ATTR_DAYS: ["Sun", "Tue"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: MIN_TEMP,
+                ATTR_TRIGGER_THRESHOLD: MIN_TRIGGER_THRESHOLD,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+        set_calls = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)
+        assert len(set_calls) == 1
+        assert set_calls[0].data is not None
+        assert set_calls[0].data["beginTime"] == "22:00"
+        assert set_calls[0].data["endTime"] == "06:00"
+        assert set_calls[0].data["day"] == "Sun,Tue"
+        assert set_calls[0].data["isOnce"] == "0"
+        assert set_calls[0].data["temperature"] == str(MIN_TEMP)
+        assert set_calls[0].data["triggerThreshold"] == str(MIN_TRIGGER_THRESHOLD)
+        assert set_calls[0].data["isTargetOnStart"] == "0"
+        assert set_calls[0].data["appVersion"] == "3.6"
+        assert set_calls[0].data["isTemperatureReduction"] == "0"
+        assert set_calls[0].data["maxShowers"] == "0"
+        assert (
+            hass.states.get(
+                f"switch.{DEVICE_ID_PRIMARY.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201"
+            )
+            is not None
+        )
+
+        # 2. target_time_only=True computes 23:59->00:00 and forces isTargetOnStart="1"
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_FIXED_SCHEDULE,
+            {
+                ATTR_BEGIN_TIME: "23:59",
+                ATTR_TARGET_TIME_ONLY: True,
+                ATTR_IS_ONCE: True,
+                ATTR_TEMPERATURE: MAX_TEMP,
+                ATTR_TRIGGER_THRESHOLD: MAX_TRIGGER_THRESHOLD,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+            blocking=True,
+        )
+        set_calls = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)
+        assert len(set_calls) == 2
+        assert set_calls[1].data is not None
+        assert set_calls[1].data["beginTime"] == "23:59"
+        assert set_calls[1].data["endTime"] == "00:00"
+        assert set_calls[1].data["isOnce"] == "1"
+        assert set_calls[1].data["day"] == ""
+        assert set_calls[1].data["isTargetOnStart"] == "1"
+        assert set_calls[1].data["temperature"] == str(MAX_TEMP)
+        assert set_calls[1].data["triggerThreshold"] == str(MAX_TRIGGER_THRESHOLD)
+
+        # 3. edit_fixed_schedule
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "201",
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_TARGET_TIME_ONLY: True,
+                ATTR_DAYS: ["Mon", "Wed"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 55,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+            blocking=True,
+        )
+        edit_calls = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)
+        assert len(edit_calls) == 1
+        assert edit_calls[0].data is not None
+        assert edit_calls[0].data["ID"] == "201"
+        assert edit_calls[0].data["beginTime"] == "07:00"
+        assert edit_calls[0].data["endTime"] == "07:01"
+        assert edit_calls[0].data["isTargetOnStart"] == "1"
+
+        # 4. delete_fixed_schedule
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_FIXED_TIMERS, (200, json.dumps([])))
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_DELETE_FIXED_SCHEDULE,
+            {ATTR_SCHEDULE_ID: "201"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        delete_calls = fake_dolphin_cloud.get_calls(ENDPOINT_DELETE_FIXED_TIMER)
+        assert len(delete_calls) == 1
+        assert delete_calls[0].data is not None
+        assert delete_calls[0].data["ID"] == "201"
+        assert coordinator.data[DEVICE_ID_PRIMARY].fixed_timers == {}
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_fixed_schedule_multi_device_and_api_failures(
+    hass: HomeAssistant,
+) -> None:
+    """Multi-device selection and API failures raising HomeAssistantError."""
+    cloud = FakeDolphinCloud(devices=make_multi_devices_payload())
+    with patch.object(aiohttp.ClientSession, "request", new=cloud.request_context):
+        entry = await _setup_entry(
+            hass,
+            cloud,
+            fixed_mode=True,
+            fixed_timers=[_fixed_timer_dict("201")],
+        )
+        try:
+            with pytest.raises(ServiceValidationError, match="Multiple Dolphin"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_SET_FIXED_SCHEDULE,
+                    {
+                        ATTR_BEGIN_TIME: "07:00",
+                        ATTR_END_TIME: "08:00",
+                        ATTR_IS_ONCE: True,
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                    },
+                    blocking=True,
+                )
+
+            cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_FIXED_SCHEDULE,
+                {
+                    ATTR_DEVICE_NAME: DEVICE_ID_SECONDARY,
+                    ATTR_BEGIN_TIME: "07:00",
+                    ATTR_END_TIME: "08:00",
+                    ATTR_IS_ONCE: True,
+                    ATTR_TEMPERATURE: 50,
+                    ATTR_TRIGGER_THRESHOLD: 4,
+                },
+                blocking=True,
+            )
+            calls = cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)
+            assert len(calls) == 1
+            assert calls[0].data is not None
+            assert calls[0].data["deviceName"] == DEVICE_ID_SECONDARY
+
+            # API failures raise HomeAssistantError
+            cloud.set_error(ENDPOINT_SET_FIXED_TIMER, (500, HTML_ERROR_BODY))
+            cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, (500, HTML_ERROR_BODY))
+            cloud.set_error(ENDPOINT_DELETE_FIXED_TIMER, (500, HTML_ERROR_BODY))
+
+            with pytest.raises(HomeAssistantError, match="Failed to set schedule"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_SET_FIXED_SCHEDULE,
+                    {
+                        ATTR_DEVICE_NAME: DEVICE_ID_PRIMARY,
+                        ATTR_BEGIN_TIME: "07:00",
+                        ATTR_END_TIME: "08:00",
+                        ATTR_IS_ONCE: True,
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                    },
+                    blocking=True,
+                )
+            with pytest.raises(HomeAssistantError, match="Failed to edit schedule"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_EDIT_FIXED_SCHEDULE,
+                    {
+                        ATTR_DEVICE_NAME: DEVICE_ID_PRIMARY,
+                        ATTR_SCHEDULE_ID: "201",
+                        ATTR_BEGIN_TIME: "07:00",
+                        ATTR_END_TIME: "08:00",
+                        ATTR_IS_ONCE: True,
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                    },
+                    blocking=True,
+                )
+            with pytest.raises(HomeAssistantError, match="Failed to delete schedule"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_DELETE_FIXED_SCHEDULE,
+                    {ATTR_DEVICE_NAME: DEVICE_ID_PRIMARY, ATTR_SCHEDULE_ID: "201"},
+                    blocking=True,
+                )
+        finally:
+            await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        # Temperature bounds / types
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: MIN_TEMP - 1,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: MAX_TEMP + 1,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: True,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50.5,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        # Trigger threshold bounds / types
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: MIN_TRIGGER_THRESHOLD - 1,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: MAX_TRIGGER_THRESHOLD + 1,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: False,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 2.5,
+        },
+        # Days required
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: [],
+            ATTR_IS_ONCE: False,
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        # Missing end_time when target_time_only is False
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_TARGET_TIME_ONLY: False,
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "   ",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        # Equal begin_time / end_time (same minute)
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "07:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00:00",
+            ATTR_END_TIME: "07:00:30",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 4,
+        },
+        # Non-bool flags
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_END_TIME: "08:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 4,
+            ATTR_IS_TARGET_ON_START: "yes",
+        },
+        {
+            ATTR_BEGIN_TIME: "07:00",
+            ATTR_DAYS: ["Sun"],
+            ATTR_TEMPERATURE: 50,
+            ATTR_TRIGGER_THRESHOLD: 4,
+            ATTR_TARGET_TIME_ONLY: "true",
+        },
+    ],
+)
+async def test_fixed_schedule_validation_errors(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    bad_payload: dict[str, Any],
+) -> None:
+    """Invalid fixed schedule payloads raise ServiceValidationError cleanly."""
+    entry = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        fixed_mode=True,
+        fixed_timers=[_fixed_timer_dict("201")],
+    )
+    try:
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN, SERVICE_SET_FIXED_SCHEDULE, bad_payload, blocking=True
+            )
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_EDIT_FIXED_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "201", **bad_payload},
+                blocking=True,
+            )
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER) == []
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER) == []
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_fixed_schedule_ownership_and_cross_mode_validation(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Ownership checks fixed_timers; cross-mode calls raise when settings_synced."""
+    # 1. Fixed mode enabled: fixed ownership enforced, regular services blocked.
+    fixed_entry = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_fixed_mode_guard",
+        fixed_mode=True,
+        fixed_timers=[_fixed_timer_dict("201")],
+    )
+    try:
+        with pytest.raises(
+            ServiceValidationError,
+            match=f"Schedule 999 not found for device {DEVICE_ID_PRIMARY}",
+        ):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_DELETE_FIXED_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "999"},
+                blocking=True,
+            )
+
+        for svc, payload in (
+            (
+                SERVICE_SET_SCHEDULE,
+                {ATTR_TIME: "07:00", ATTR_DAYS: ["Sun"], ATTR_QUANTITY: 45},
+            ),
+            (
+                SERVICE_EDIT_SCHEDULE,
+                {
+                    ATTR_SCHEDULE_ID: "101",
+                    ATTR_TIME: "07:00",
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_QUANTITY: 45,
+                },
+            ),
+            (SERVICE_DELETE_SCHEDULE, {ATTR_SCHEDULE_ID: "101"}),
+        ):
+            with pytest.raises(
+                ServiceValidationError,
+                match=(
+                    f"Device '{DEVICE_ID_PRIMARY}' is in "
+                    "fixed-temperature schedule mode"
+                ),
+            ):
+                await hass.services.async_call(DOMAIN, svc, payload, blocking=True)
+    finally:
+        await hass.config_entries.async_unload(fixed_entry.entry_id)
+        await hass.async_block_till_done()
+
+    # 2. Regular mode enabled: fixed services blocked.
+    regular_entry = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_regular_mode_guard",
+        fixed_mode=False,
+        timers=[_timer_dict("101")],
+    )
+    try:
+        for svc, payload in (
+            (
+                SERVICE_SET_FIXED_SCHEDULE,
+                {
+                    ATTR_BEGIN_TIME: "07:00",
+                    ATTR_END_TIME: "08:00",
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_TEMPERATURE: 50,
+                    ATTR_TRIGGER_THRESHOLD: 4,
+                },
+            ),
+            (
+                SERVICE_EDIT_FIXED_SCHEDULE,
+                {
+                    ATTR_SCHEDULE_ID: "201",
+                    ATTR_BEGIN_TIME: "07:00",
+                    ATTR_END_TIME: "08:00",
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_TEMPERATURE: 50,
+                    ATTR_TRIGGER_THRESHOLD: 4,
+                },
+            ),
+            (SERVICE_DELETE_FIXED_SCHEDULE, {ATTR_SCHEDULE_ID: "201"}),
+        ):
+            with pytest.raises(
+                ServiceValidationError,
+                match=(
+                    "Fixed-temperature schedule mode is not enabled for device "
+                    f"'{DEVICE_ID_PRIMARY}'"
+                ),
+            ):
+                await hass.services.async_call(DOMAIN, svc, payload, blocking=True)
+    finally:
+        await hass.config_entries.async_unload(regular_entry.entry_id)
+        await hass.async_block_till_done()
+
+    # 3. Unsynced fixed timers & unsynced settings allow calls through to API.
+    unsynced_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="unsynced_fixed@example.com",
+        unique_id="unsynced_fixed@example.com",
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options={CONF_ENABLE_NATIVE_API: True},
+        entry_id="entry_fixed_unsynced",
+    )
+    unsynced_entry.add_to_hass(hass)
+    fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+    fake_dolphin_cloud.set_error(ENDPOINT_GET_SETTINGS, (500, HTML_ERROR_BODY))
+    fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (500, HTML_ERROR_BODY))
+    fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+    fake_dolphin_cloud.set_error(ENDPOINT_DELETE_FIXED_TIMER, _done_ok())
+    assert await hass.config_entries.async_setup(unsynced_entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][unsynced_entry.entry_id]
+        assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "999",
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_END_TIME: "08:00",
+                ATTR_IS_ONCE: True,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 4,
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_DELETE_FIXED_SCHEDULE,
+            {ATTR_SCHEDULE_ID: "999"},
+            blocking=True,
+        )
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)) == 1
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_DELETE_FIXED_TIMER)) == 1
+    finally:
+        await hass.config_entries.async_unload(unsynced_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_fixed_schedule_non_ascii_digits_raise_validation_error(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Non-ASCII digits in begin_time/end_time raise ServiceValidationError."""
+    entry = await _setup_entry(
+        hass, fake_dolphin_cloud, fixed_mode=True, fixed_timers=[]
+    )
+    try:
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_FIXED_SCHEDULE,
+                {
+                    ATTR_BEGIN_TIME: "٧:05",
+                    ATTR_TARGET_TIME_ONLY: True,
+                    ATTR_IS_ONCE: True,
+                    ATTR_TEMPERATURE: 50,
+                    ATTR_TRIGGER_THRESHOLD: 4,
+                },
+                blocking=True,
+            )
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_fixed_schedule_is_target_on_start_defaults_true_and_allows_false(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """is_target_on_start defaults to True when omitted and allows explicit False."""
+    entry = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        fixed_mode=True,
+        fixed_timers=[_fixed_timer_dict("201")],
+    )
+    try:
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+
+        # Omitted is_target_on_start -> defaults to True ("1").
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_FIXED_SCHEDULE,
+            {
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_END_TIME: "08:00",
+                ATTR_IS_ONCE: True,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 4,
+            },
+            blocking=True,
+        )
+        # Explicit False -> sends "0".
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "201",
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_END_TIME: "08:00",
+                ATTR_IS_ONCE: True,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 4,
+                ATTR_IS_TARGET_ON_START: False,
+            },
+            blocking=True,
+        )
+        set_calls = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)
+        edit_calls = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)
+        assert len(set_calls) == 1
+        assert set_calls[0].data is not None
+        assert set_calls[0].data["isTargetOnStart"] == "1"
+        assert len(edit_calls) == 1
+        assert edit_calls[0].data is not None
+        assert edit_calls[0].data["isTargetOnStart"] == "0"
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

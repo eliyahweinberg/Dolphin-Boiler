@@ -17,6 +17,8 @@ MIN_TEMP = 20
 MAX_TEMP = 71
 TARGET_TEMP_STEP = 1
 DROP_SWITCH_COUNT = 6
+MIN_TRIGGER_THRESHOLD = 0
+MAX_TRIGGER_THRESHOLD = 20
 
 SHOWER_TEMP_KEY = "temp"
 SHOWER_DROP_KEY = "drop"
@@ -39,17 +41,33 @@ ENERGY_METER_DISABLED = "0"
 
 ATTR_ESTIMATED_TARGET_TIME = "estimated_target_time"
 SCHEDULE_UNIQUE_ID_MARKER = "_schedule_"
+FIXED_SCHEDULE_UNIQUE_ID_MARKER = "_fixed_schedule_"
 LEGACY_TIMER_UNIQUE_ID_MARKER = "_timer_"
+TIMER_UNIQUE_ID_MARKERS = (
+    SCHEDULE_UNIQUE_ID_MARKER,
+    LEGACY_TIMER_UNIQUE_ID_MARKER,
+    FIXED_SCHEDULE_UNIQUE_ID_MARKER,
+)
+FIXED_TEMP_SCHEDULE_MODE_SUFFIX = "_fixed_temperature_schedule_mode"
 
 SERVICE_SET_SCHEDULE = "set_schedule"
 SERVICE_EDIT_SCHEDULE = "edit_schedule"
 SERVICE_DELETE_SCHEDULE = "delete_schedule"
+SERVICE_SET_FIXED_SCHEDULE = "set_fixed_schedule"
+SERVICE_EDIT_FIXED_SCHEDULE = "edit_fixed_schedule"
+SERVICE_DELETE_FIXED_SCHEDULE = "delete_fixed_schedule"
 ATTR_SCHEDULE_ID = "schedule_id"
 ATTR_DEVICE_NAME = "device_name"
 ATTR_TIME = "time"
+ATTR_BEGIN_TIME = "begin_time"
+ATTR_END_TIME = "end_time"
+ATTR_TARGET_TIME_ONLY = "target_time_only"
 ATTR_DAYS = "days"
 ATTR_IS_ONCE = "is_once"
 ATTR_QUANTITY = "quantity"
+ATTR_TEMPERATURE = "temperature"
+ATTR_TRIGGER_THRESHOLD = "trigger_threshold"
+ATTR_IS_TARGET_ON_START = "is_target_on_start"
 ATTR_LABEL = "label"
 VALID_TIMER_DAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 SCHEDULE_DAYS_DAILY = "Daily"

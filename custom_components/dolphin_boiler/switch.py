@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.components.switch import ENTITY_ID_FORMAT, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -16,24 +17,34 @@ from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .API.models import Device, Timer
+from .API.dolphin_native import DolphinNative
+from .API.models import Device, FixedTemperatureTimer, Timer
 from .const import (
+    ATTR_BEGIN_TIME,
     ATTR_DAYS,
+    ATTR_END_TIME,
     ATTR_IS_ONCE,
+    ATTR_IS_TARGET_ON_START,
     ATTR_LABEL,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
+    ATTR_TEMPERATURE,
     ATTR_TIME,
+    ATTR_TRIGGER_THRESHOLD,
     DOMAIN,
     DROP_SWITCH_COUNT,
-    LEGACY_TIMER_UNIQUE_ID_MARKER,
+    FIXED_SCHEDULE_UNIQUE_ID_MARKER,
+    FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
     MANUFACTURER,
     SCHEDULE_UNIQUE_ID_MARKER,
     SHOWER_TEMP_KEY,
+    TIMER_UNIQUE_ID_MARKERS,
     TITLE_TEMP_SEPARATOR,
 )
 from .coordinator import UpdateCoordinator
+from .shower_counter import ShowerPortionTable
 from .timer_form import (
+    format_fixed_schedule_summary,
     format_schedule_summary,
     format_shower_label,
     format_temperature_display,
@@ -43,13 +54,38 @@ _LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 1
 
+TIMER_MODE_REGULAR = "regular"
+TIMER_MODE_FIXED = "fixed"
+
+type TimerEntityKey = tuple[str, str, str]
+type TimerEntityMap = dict[TimerEntityKey, _BaseTimerSwitch[Any]]
+
+
+def _build_device_info(coordinator: UpdateCoordinator, device: str) -> DeviceInfo:
+    """Build Home Assistant DeviceInfo for a Dolphin boiler device."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, device)},
+        manufacturer=MANUFACTURER,
+        name=coordinator.get_device_name(device),
+    )
+
+
+def _iter_device_timer_specs(
+    device_data: Device,
+) -> tuple[tuple[str, Mapping[str, Any], type[_BaseTimerSwitch[Any]]], ...]:
+    """Return (mode_key, timers_map, switch_cls) entries for a device."""
+    return (
+        (TIMER_MODE_REGULAR, device_data.timers, TimerSwitch),
+        (TIMER_MODE_FIXED, device_data.fixed_timers, FixedTemperatureTimerSwitch),
+    )
+
 
 def _build_device_switches(
     hass: HomeAssistant,
     coordinator: UpdateCoordinator,
     device: str,
     device_data: Device,
-) -> tuple[list[SwitchEntity], dict[tuple[str, str], TimerSwitch]]:
+) -> tuple[list[SwitchEntity], TimerEntityMap]:
     """Build standard and timer switch entities for a single device."""
     switches: list[SwitchEntity] = [
         ShabbatSwitch(hass=hass, coordinator=coordinator, device=device),
@@ -59,18 +95,24 @@ def _build_device_switches(
             for index in range(1, DROP_SWITCH_COUNT + 1)
         ),
     ]
-    timer_entities: dict[tuple[str, str], TimerSwitch] = {}
+    timer_entities: TimerEntityMap = {}
 
     if coordinator.native_api_enabled:
-        for timer_id in device_data.timers:
-            timer_switch = TimerSwitch(
-                hass=hass,
-                coordinator=coordinator,
-                device=device,
-                timer_id=timer_id,
+        switches.append(
+            FixedTemperatureScheduleModeSwitch(
+                hass=hass, coordinator=coordinator, device=device
             )
-            timer_entities[(device, timer_id)] = timer_switch
-            switches.append(timer_switch)
+        )
+        for mode, timers_map, switch_cls in _iter_device_timer_specs(device_data):
+            for timer_id in timers_map:
+                timer_switch = switch_cls(
+                    hass=hass,
+                    coordinator=coordinator,
+                    device=device,
+                    timer_id=timer_id,
+                )
+                timer_entities[(mode, device, timer_id)] = timer_switch
+                switches.append(timer_switch)
 
     return switches, timer_entities
 
@@ -79,7 +121,7 @@ def _prune_stale_timer_entities(
     ent_reg: er.EntityRegistry,
     entry_id: str,
     coordinator: UpdateCoordinator,
-    timer_entities: dict[tuple[str, str], TimerSwitch],
+    timer_entities: TimerEntityMap,
 ) -> None:
     """Remove stale timer switch entries from the registry for synced devices."""
     if not coordinator.data:
@@ -89,7 +131,7 @@ def _prune_stale_timer_entities(
         f"{Platform.SWITCH}.{dev.lower()}{marker}"
         for dev in coordinator.data
         if dev in coordinator.timers_synced
-        for marker in (SCHEDULE_UNIQUE_ID_MARKER, LEGACY_TIMER_UNIQUE_ID_MARKER)
+        for marker in TIMER_UNIQUE_ID_MARKERS
     )
     if not synced_prefixes:
         return
@@ -111,7 +153,7 @@ def _prune_stale_timer_entities(
 def _remove_timer_entity(
     hass: HomeAssistant,
     ent_reg: er.EntityRegistry,
-    entity: TimerSwitch,
+    entity: _BaseTimerSwitch[Any],
 ) -> None:
     """Remove a deleted timer switch from the entity registry or platform."""
     entity_id = (
@@ -127,7 +169,7 @@ def _remove_timer_entity(
 
 
 class _TimerEntitySync:
-    """Synchronizes TimerSwitch entities with coordinator updates."""
+    """Synchronizes regular and fixed timer switch entities with coordinator."""
 
     def __init__(
         self,
@@ -135,7 +177,7 @@ class _TimerEntitySync:
         coordinator: UpdateCoordinator,
         ent_reg: er.EntityRegistry,
         async_add_entities: AddEntitiesCallback,
-        timer_entities: dict[tuple[str, str], TimerSwitch],
+        timer_entities: TimerEntityMap,
     ) -> None:
         self._hass = hass
         self._coordinator = coordinator
@@ -151,31 +193,32 @@ class _TimerEntitySync:
         current_keys = self._add_new_timers()
         self._remove_missing_timers(current_keys)
 
-    def _add_new_timers(self) -> set[tuple[str, str]]:
+    def _add_new_timers(self) -> set[TimerEntityKey]:
         """Create and register entities for any newly appeared timers."""
-        current_keys: set[tuple[str, str]] = set()
-        new_entities: list[TimerSwitch] = []
+        current_keys: set[TimerEntityKey] = set()
+        new_entities: list[_BaseTimerSwitch[Any]] = []
 
         for device, device_data in (self._coordinator.data or {}).items():
-            for timer_id in device_data.timers:
-                key = (device, timer_id)
-                current_keys.add(key)
-                if key not in self._timer_entities:
-                    entity = TimerSwitch(
-                        hass=self._hass,
-                        coordinator=self._coordinator,
-                        device=device,
-                        timer_id=timer_id,
-                    )
-                    self._timer_entities[key] = entity
-                    new_entities.append(entity)
+            for mode, timers_map, switch_cls in _iter_device_timer_specs(device_data):
+                for timer_id in timers_map:
+                    key = (mode, device, timer_id)
+                    current_keys.add(key)
+                    if key not in self._timer_entities:
+                        entity = switch_cls(
+                            hass=self._hass,
+                            coordinator=self._coordinator,
+                            device=device,
+                            timer_id=timer_id,
+                        )
+                        self._timer_entities[key] = entity
+                        new_entities.append(entity)
 
         if new_entities:
             self._async_add_entities(new_entities)
 
         return current_keys
 
-    def _remove_missing_timers(self, current_keys: set[tuple[str, str]]) -> None:
+    def _remove_missing_timers(self, current_keys: set[TimerEntityKey]) -> None:
         """Remove entities for timers that are no longer present."""
         removed_keys = [
             key for key in self._timer_entities if key not in current_keys
@@ -193,7 +236,7 @@ async def async_setup_entry(
     """Set up Dolphin switch based on a config entry."""
     coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
     switches: list[SwitchEntity] = []
-    timer_entities: dict[tuple[str, str], TimerSwitch] = {}
+    timer_entities: TimerEntityMap = {}
 
     if coordinator.data:
         for device, device_data in coordinator.data.items():
@@ -235,11 +278,7 @@ class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         self.entity_id = async_generate_entity_id(
             ENTITY_ID_FORMAT, f"{device}_drop{index}", hass=hass
         )
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device)},
-            manufacturer=MANUFACTURER,
-            name=coordinator.get_device_name(device),
-        )
+        self._attr_device_info = _build_device_info(coordinator, device)
 
     @property
     def name(self) -> str:
@@ -340,11 +379,7 @@ class ShabbatSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         self.entity_id = async_generate_entity_id(
             ENTITY_ID_FORMAT, f"{device}_sabbath_mode", hass=hass
         )
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device)},
-            manufacturer=MANUFACTURER,
-            name=coordinator.get_device_name(device),
-        )
+        self._attr_device_info = _build_device_info(coordinator, device)
 
     @property
     def available(self) -> bool:
@@ -402,11 +437,7 @@ class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         self.entity_id = async_generate_entity_id(
             "switch.{}", f"{device}_fixed_temperature", hass=hass
         )
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device)},
-            manufacturer=MANUFACTURER,
-            name=coordinator.get_device_name(device),
-        )
+        self._attr_device_info = _build_device_info(coordinator, device)
 
     @property
     def available(self) -> bool:
@@ -451,10 +482,89 @@ class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
             self.async_write_ha_state()
 
 
-class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
-    """Switch entity representing a Dolphin boiler timer."""
+class FixedTemperatureScheduleModeSwitch(
+    CoordinatorEntity[UpdateCoordinator], SwitchEntity
+):
+    """Config switch toggling fixed-temperature schedule mode for a device."""
+
+    _attr_name = "Fixed temperature schedule mode"
+    _attr_icon = "mdi:calendar-clock"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        coordinator: UpdateCoordinator,
+        device: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._hass = hass
+        self._device = device
+        self._attr_unique_id = (
+            f"{Platform.SWITCH}.{device.lower()}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+        )
+        self.entity_id = async_generate_entity_id(
+            ENTITY_ID_FORMAT,
+            f"{device}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}",
+            hass=hass,
+        )
+        self._attr_device_info = _build_device_info(coordinator, device)
+
+    @property
+    def available(self) -> bool:
+        """Return availability."""
+        return (
+            super().available
+            and self.coordinator.native_api_enabled
+            and self.coordinator.data is not None
+            and self._device in self.coordinator.data
+            and self._device in self.coordinator.settings_synced
+        )
+
+    @property
+    def is_on(self) -> bool:
+        """Return true if fixed-temperature schedule mode is enabled."""
+        if not self.coordinator.data or self._device not in self.coordinator.data:
+            return False
+        return bool(self.coordinator.data[self._device].is_fixed_temperature_enabled)
+
+    async def _async_set_mode(self, enabled: bool) -> None:
+        """Enable or disable fixed-temperature schedule mode via the native API."""
+        native_api = self.coordinator.native_api
+        if native_api is None:
+            return
+        succeeded = (
+            await native_api.enable_fixed_temperature(self._device)
+            if enabled
+            else await native_api.disable_fixed_temperature(self._device)
+        )
+        if not succeeded:
+            action = "enable" if enabled else "disable"
+            raise HomeAssistantError(
+                f"Failed to {action} fixed temperature schedule mode "
+                f"for '{self._device}'"
+            )
+        if self.coordinator.data and self._device in self.coordinator.data:
+            self.coordinator.data[self._device].is_fixed_temperature_enabled = enabled
+        self.async_write_ha_state()
+        await self.coordinator.async_refresh()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable fixed-temperature schedule mode."""
+        await self._async_set_mode(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable fixed-temperature schedule mode."""
+        await self._async_set_mode(False)
+
+
+class _BaseTimerSwitch[TimerT: Timer | FixedTemperatureTimer](
+    CoordinatorEntity[UpdateCoordinator], SwitchEntity
+):
+    """Base switch entity shared by regular and fixed-temperature timers."""
 
     _attr_icon = "mdi:timer-outline"
+    _unique_id_marker: str
 
     def __init__(
         self,
@@ -468,25 +578,41 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         self._device = device
         self._timer_id = timer_id
         self._attr_unique_id = (
-            f"{Platform.SWITCH}.{device.lower()}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
+            f"{Platform.SWITCH}.{device.lower()}{self._unique_id_marker}{timer_id}"
         )
         self.entity_id = async_generate_entity_id(
             ENTITY_ID_FORMAT,
-            f"{device}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}",
+            f"{device}{self._unique_id_marker}{timer_id}",
             hass=hass,
         )
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device)},
-            manufacturer=MANUFACTURER,
-            name=coordinator.get_device_name(device),
-        )
+        self._attr_device_info = _build_device_info(coordinator, device)
+
+    def _timer_store(self, device_data: Device) -> dict[str, TimerT]:
+        """Return the timer dict for this switch type from device data."""
+        raise NotImplementedError
+
+    def _format_summary(
+        self,
+        timer: TimerT,
+        shower_table: ShowerPortionTable | None,
+    ) -> str:
+        """Format the display summary for this timer."""
+        raise NotImplementedError
+
+    async def _async_toggle_timer(
+        self, native_api: DolphinNative, active: bool
+    ) -> bool:
+        """Call the native API enable/disable method for this timer type."""
+        raise NotImplementedError
 
     @property
-    def _timer(self) -> Timer | None:
+    def _timer(self) -> TimerT | None:
         """Return the timer model from coordinator data if available."""
         if not self.coordinator.data or self._device not in self.coordinator.data:
             return None
-        return self.coordinator.data[self._device].timers.get(self._timer_id)
+        return self._timer_store(self.coordinator.data[self._device]).get(
+            self._timer_id
+        )
 
     @property
     def name(self) -> str:
@@ -494,13 +620,7 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         if (timer := self._timer) is None:
             return self._timer_id
         shower_table = self.coordinator.get_shower_portion_table(self._device)
-        return format_schedule_summary(
-            timer,
-            shower_table,
-            temperature_unit=self._hass.config.units.temperature_unit,
-            short_showers=True,
-            fallback=self._timer_id,
-        )
+        return self._format_summary(timer, shower_table)
 
     @property
     def available(self) -> bool:
@@ -516,30 +636,12 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
         """Return true if the timer is active."""
         return bool(timer.is_active) if (timer := self._timer) else False
 
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return extra state attributes for the timer."""
-        if (timer := self._timer) is None:
-            return {}
-        return {
-            ATTR_SCHEDULE_ID: timer.id,
-            ATTR_TIME: timer.time,
-            ATTR_DAYS: list(timer.days),
-            ATTR_IS_ONCE: timer.is_once,
-            ATTR_QUANTITY: timer.quantity,
-            ATTR_LABEL: timer.label,
-        }
-
     async def _async_set_active(self, active: bool) -> None:
         """Enable or disable the timer via the native API."""
         native_api = self.coordinator.native_api
         if native_api is None:
             return
-        succeeded = (
-            await native_api.enable_timer(self._timer_id)
-            if active
-            else await native_api.disable_timer(self._timer_id)
-        )
+        succeeded = await self._async_toggle_timer(native_api, active)
         if not succeeded:
             action = "enable" if active else "disable"
             raise HomeAssistantError(
@@ -557,3 +659,102 @@ class TimerSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable the timer."""
         await self._async_set_active(False)
+
+
+class TimerSwitch(_BaseTimerSwitch[Timer]):
+    """Switch entity representing a Dolphin boiler regular timer."""
+
+    _unique_id_marker = SCHEDULE_UNIQUE_ID_MARKER
+
+    def _timer_store(self, device_data: Device) -> dict[str, Timer]:
+        """Return regular timers for the device."""
+        return device_data.timers
+
+    def _format_summary(
+        self,
+        timer: Timer,
+        shower_table: ShowerPortionTable | None,
+    ) -> str:
+        """Format the summary for a regular timer."""
+        return format_schedule_summary(
+            timer,
+            shower_table,
+            temperature_unit=self._hass.config.units.temperature_unit,
+            short_showers=True,
+            fallback=self._timer_id,
+        )
+
+    async def _async_toggle_timer(
+        self, native_api: DolphinNative, active: bool
+    ) -> bool:
+        """Enable or disable a regular timer."""
+        return await (
+            native_api.enable_timer(self._timer_id)
+            if active
+            else native_api.disable_timer(self._timer_id)
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return extra state attributes for the timer."""
+        if (timer := self._timer) is None:
+            return {}
+        return {
+            ATTR_SCHEDULE_ID: timer.id,
+            ATTR_TIME: timer.time,
+            ATTR_DAYS: list(timer.days),
+            ATTR_IS_ONCE: timer.is_once,
+            ATTR_QUANTITY: timer.quantity,
+            ATTR_LABEL: timer.label,
+        }
+
+
+class FixedTemperatureTimerSwitch(_BaseTimerSwitch[FixedTemperatureTimer]):
+    """Switch entity representing a Dolphin boiler fixed-temperature timer."""
+
+    _unique_id_marker = FIXED_SCHEDULE_UNIQUE_ID_MARKER
+
+    def _timer_store(self, device_data: Device) -> dict[str, FixedTemperatureTimer]:
+        """Return fixed-temperature timers for the device."""
+        return device_data.fixed_timers
+
+    def _format_summary(
+        self,
+        timer: FixedTemperatureTimer,
+        shower_table: ShowerPortionTable | None,
+    ) -> str:
+        """Format the summary for a fixed-temperature timer."""
+        return format_fixed_schedule_summary(
+            timer,
+            shower_table,
+            temperature_unit=self._hass.config.units.temperature_unit,
+            short_showers=True,
+            fallback=self._timer_id,
+        )
+
+    async def _async_toggle_timer(
+        self, native_api: DolphinNative, active: bool
+    ) -> bool:
+        """Enable or disable a fixed-temperature timer."""
+        return await (
+            native_api.enable_fixed_timer(self._timer_id)
+            if active
+            else native_api.disable_fixed_timer(self._timer_id)
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return extra state attributes for the fixed-temperature timer."""
+        if (timer := self._timer) is None:
+            return {}
+        return {
+            ATTR_SCHEDULE_ID: timer.id,
+            ATTR_BEGIN_TIME: timer.begin_time,
+            ATTR_END_TIME: timer.end_time,
+            ATTR_DAYS: list(timer.days),
+            ATTR_IS_ONCE: timer.is_once,
+            ATTR_TEMPERATURE: timer.temperature,
+            ATTR_TRIGGER_THRESHOLD: timer.trigger_threshold,
+            ATTR_IS_TARGET_ON_START: timer.is_target_on_start,
+            ATTR_LABEL: timer.label,
+        }

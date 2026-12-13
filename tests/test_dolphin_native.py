@@ -15,20 +15,30 @@ import pytest
 
 from custom_components.dolphin_boiler.API.dolphin_native import (
     DEFAULT_REQUEST_TIMEOUT,
+    ENDPOINT_DELETE_FIXED_TIMER,
     ENDPOINT_DELETE_TIMER,
+    ENDPOINT_DISABLE_FIXED_TEMPERATURE,
+    ENDPOINT_DISABLE_FIXED_TIMER,
     ENDPOINT_DISABLE_TIMER,
+    ENDPOINT_EDIT_FIXED_TIMER,
     ENDPOINT_EDIT_TIMER,
+    ENDPOINT_ENABLE_FIXED_TEMPERATURE,
+    ENDPOINT_ENABLE_FIXED_TIMER,
     ENDPOINT_ENABLE_TIMER,
+    ENDPOINT_GET_FIXED_TIMERS,
+    ENDPOINT_GET_SETTINGS,
     ENDPOINT_GET_TIMERS,
     ENDPOINT_LOGIN,
+    ENDPOINT_SET_FIXED_TIMER,
     ENDPOINT_SET_TIMER,
     DolphinNative,
     _get_ci,
     _is_auth_error,
     _is_success,
+    _normalize_hhmm,
     _normalize_time,
 )
-from custom_components.dolphin_boiler.API.models import Timer
+from custom_components.dolphin_boiler.API.models import FixedTemperatureTimer, Timer
 from tests.conftest import FakeClientResponse, FakeDolphinCloud
 from tests.fixtures.api_responses import (
     DEVICE_ID_PRIMARY,
@@ -99,6 +109,33 @@ def _sample_timer_dict(
         "time": time,
         "day": day,
         "quantity": quantity,
+        "label": label,
+    }
+
+
+def _sample_fixed_timer_dict(
+    timer_id: str = "201",
+    *,
+    is_active: str = "1",
+    begin_time: str = "07:00",
+    end_time: str = "08:30",
+    day: str = "Sun,Tue,Thu",
+    is_once: str = "0",
+    is_target_on_start: str = "1",
+    trigger_threshold: str = "5",
+    temperature: str = "52",
+    label: str = "Morning",
+) -> dict[str, Any]:
+    return {
+        "ID": timer_id,
+        "isActive": is_active,
+        "beginTime": begin_time,
+        "endTime": end_time,
+        "day": day,
+        "isOnce": is_once,
+        "isTargetOnStart": is_target_on_start,
+        "triggerThreshold": trigger_threshold,
+        "temperature": temperature,
         "label": label,
     }
 
@@ -1037,6 +1074,22 @@ class TestHelpers:
     def test_normalize_time(self, raw: str, expected: str) -> None:
         assert _normalize_time(raw) == expected
 
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("7:5", "07:05"),
+            ("7:30:00", "07:30"),
+            ("07:30", "07:30"),
+            ("23:59:00", "23:59"),
+            (" 7:05 ", "07:05"),
+            ("0:00:59", "00:00"),
+            ("", ""),
+            ("invalid", "invalid"),
+        ],
+    )
+    def test_normalize_hhmm(self, raw: str, expected: str) -> None:
+        assert _normalize_hhmm(raw) == expected
+
     def test_get_ci_lookup(self) -> None:
         data: dict[Any, Any] = {123: "num", "error": "boom", "Success": "done"}
         assert _get_ci(data, "Error") == "boom"
@@ -1184,3 +1237,435 @@ class TestDiagnosticLogging:
         assert await client.get_timers(DEVICE_ID_PRIMARY) == []
         assert await client.enable_timer("101") is True
         assert caplog.records == []
+
+
+class TestFixedTemperatureNativeApi:
+    """Tests for settings, mode toggles, and fixed-temperature timer endpoints."""
+
+    def test_fixed_endpoints_exact_paths(self) -> None:
+        assert ENDPOINT_GET_SETTINGS == "/API/getSettings.php"
+        assert ENDPOINT_ENABLE_FIXED_TEMPERATURE == "/API/enableFixedTemperature.php"
+        assert (
+            ENDPOINT_DISABLE_FIXED_TEMPERATURE
+            == "/API/disableFixedTemperature.php"
+        )
+        assert ENDPOINT_GET_FIXED_TIMERS == "/API/getFixedTemperatureTimers.php"
+        assert ENDPOINT_SET_FIXED_TIMER == "/API/setFixedTemperatureTimer.php"
+        assert ENDPOINT_EDIT_FIXED_TIMER == "/API/editFixedTemperatureTimer.php"
+        assert (
+            ENDPOINT_DELETE_FIXED_TIMER
+            == "/API/deleteFixedTemperatureTimer.php"
+        )
+        assert (
+            ENDPOINT_ENABLE_FIXED_TIMER
+            == "/API/enableFixedTemperatureTimer.php"
+        )
+        assert (
+            ENDPOINT_DISABLE_FIXED_TIMER
+            == "/API/disableFixedTemperatureTimer.php"
+        )
+
+    async def test_get_settings_success_and_payload(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        expected = {"isFixedTemperatureEnabled": "1", "language": "english"}
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS, (200, json.dumps(expected))
+        )
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        result = await client.get_settings(DEVICE_ID_PRIMARY)
+
+        assert result == expected
+        call = fake_dolphin_cloud.get_calls(ENDPOINT_GET_SETTINGS)[-1]
+        assert call.url == "https://api.dolphinboiler.com/API/getSettings.php"
+        assert call.data == {
+            "deviceName": DEVICE_ID_PRIMARY,
+            "email": TEST_USERNAME,
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+    @pytest.mark.parametrize(
+        "failure_override",
+        [
+            (200, json.dumps({"Error": "device not found"})),
+            (200, json.dumps({"error": "missing settings"})),
+            (200, json.dumps(["not-a-dict"])),
+            (500, HTML_ERROR_BODY),
+            (200, MALFORMED_JSON_BODY),
+            TimeoutError("timeout"),
+        ],
+    )
+    async def test_get_settings_failures_return_none(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        failure_override: object,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            failure_override,  # type: ignore[arg-type]
+        )
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        assert await client.get_settings(DEVICE_ID_PRIMARY) is None
+
+    @pytest.mark.parametrize(
+        ("method_name", "endpoint"),
+        [
+            ("enable_fixed_temperature", ENDPOINT_ENABLE_FIXED_TEMPERATURE),
+            ("disable_fixed_temperature", ENDPOINT_DISABLE_FIXED_TEMPERATURE),
+        ],
+    )
+    async def test_fixed_temperature_mode_toggles_success_and_failure(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        method_name: str,
+        endpoint: str,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(endpoint, _done_ok())
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        method = getattr(client, method_name)
+        assert await method(DEVICE_ID_PRIMARY) is True
+        call = fake_dolphin_cloud.get_calls(endpoint)[-1]
+        assert call.data == {
+            "deviceName": DEVICE_ID_PRIMARY,
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+        fake_dolphin_cloud.set_error(
+            endpoint, (200, json.dumps({"Success": "error"}))
+        )
+        assert await method(DEVICE_ID_PRIMARY) is False
+
+    async def test_get_fixed_timers_parses_and_handles_failures(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _sample_fixed_timer_dict("201"),
+                        {"ID": "", "beginTime": "08:00"},
+                        "bad-entry",
+                        _sample_fixed_timer_dict(
+                            "202",
+                            is_active="0",
+                            begin_time="22:00",
+                            end_time="06:00",
+                            day="Sun,Mon,Tue,Wed,Thu,Fri,Sat",
+                            is_once="1",
+                            is_target_on_start="0",
+                            trigger_threshold="0",
+                            temperature="48",
+                            label="",
+                        ),
+                    ]
+                ),
+            ),
+        )
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        timers = await client.get_fixed_timers(DEVICE_ID_PRIMARY)
+
+        assert timers == [
+            FixedTemperatureTimer(
+                id="201",
+                is_active=True,
+                begin_time="07:00",
+                end_time="08:30",
+                days=["Sun", "Tue", "Thu"],
+                is_once=False,
+                is_target_on_start=True,
+                trigger_threshold=5,
+                temperature=52,
+                label="Morning",
+            ),
+            FixedTemperatureTimer(
+                id="202",
+                is_active=False,
+                begin_time="22:00",
+                end_time="06:00",
+                days=["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+                is_once=True,
+                is_target_on_start=False,
+                trigger_threshold=0,
+                temperature=48,
+                label="",
+            ),
+        ]
+        call = fake_dolphin_cloud.get_calls(ENDPOINT_GET_FIXED_TIMERS)[-1]
+        assert call.data == {
+            "deviceName": DEVICE_ID_PRIMARY,
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS, (500, HTML_ERROR_BODY)
+        )
+        assert await client.get_fixed_timers(DEVICE_ID_PRIMARY) is None
+
+    @pytest.mark.parametrize(
+        ("begin_in", "end_in", "expected_begin", "expected_end"),
+        [
+            ("7:5", "8:9", "07:05", "08:09"),
+            ("7:30:00", "23:59:00", "07:30", "23:59"),
+            ("07:30", "08:00", "07:30", "08:00"),
+        ],
+    )
+    async def test_set_fixed_timer_recurring_payload_and_hhmm(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        begin_in: str,
+        end_in: str,
+        expected_begin: str,
+        expected_end: str,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        result = await client.set_fixed_timer(
+            DEVICE_ID_PRIMARY,
+            begin_in,
+            end_in,
+            [" Sun ", "", "Wed"],
+            False,
+            55,
+            4,
+            False,
+        )
+
+        assert result is True
+        call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)[-1]
+        assert call.data == {
+            "deviceName": DEVICE_ID_PRIMARY,
+            "email": TEST_USERNAME,
+            "day": "Sun,Wed",
+            "isOnce": "0",
+            "appVersion": "3.6",
+            "beginTime": expected_begin,
+            "endTime": expected_end,
+            "isTargetOnStart": "0",
+            "isTemperatureReduction": "0",
+            "maxShowers": "0",
+            "temperature": "55",
+            "triggerThreshold": "4",
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+    async def test_set_fixed_timer_once_clears_days_and_edit_fixed_timer(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        assert (
+            await client.set_fixed_timer(
+                DEVICE_ID_PRIMARY,
+                "23:59:00",
+                "00:00:00",
+                ["Sun", "Mon"],
+                True,
+                60,
+                0,
+                True,
+            )
+            is True
+        )
+        set_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)[-1]
+        assert set_call.data == {
+            "deviceName": DEVICE_ID_PRIMARY,
+            "email": TEST_USERNAME,
+            "day": "",
+            "isOnce": "1",
+            "appVersion": "3.6",
+            "beginTime": "23:59",
+            "endTime": "00:00",
+            "isTargetOnStart": "1",
+            "isTemperatureReduction": "0",
+            "maxShowers": "0",
+            "temperature": "60",
+            "triggerThreshold": "0",
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+        assert (
+            await client.edit_fixed_timer(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "7:5",
+                "9:30:00",
+                ["Fri", "Sat"],
+                False,
+                48,
+                10,
+                True,
+            )
+            is True
+        )
+        edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert edit_call.data == {
+            "ID": "901",
+            "deviceName": DEVICE_ID_PRIMARY,
+            "email": TEST_USERNAME,
+            "day": "Fri,Sat",
+            "isOnce": "0",
+            "appVersion": "3.6",
+            "beginTime": "07:05",
+            "endTime": "09:30",
+            "isTargetOnStart": "1",
+            "isTemperatureReduction": "0",
+            "maxShowers": "0",
+            "temperature": "48",
+            "triggerThreshold": "10",
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+    async def test_fixed_timer_id_mutations_payloads_and_failures(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        for endpoint in (
+            ENDPOINT_ENABLE_FIXED_TIMER,
+            ENDPOINT_DISABLE_FIXED_TIMER,
+            ENDPOINT_DELETE_FIXED_TIMER,
+        ):
+            fake_dolphin_cloud.set_error(endpoint, _done_ok())
+
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        assert await client.enable_fixed_timer("88") is True
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_FIXED_TIMER)[-1].data == {
+            "ID": "88",
+            "appVersion": "3.6",
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+        assert await client.disable_fixed_timer("88") is True
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_DISABLE_FIXED_TIMER)[-1].data == {
+            "ID": "88",
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+        assert await client.delete_fixed_timer("88") is True
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_DELETE_FIXED_TIMER)[-1].data == {
+            "ID": "88",
+            "accessToken": TEST_SESSION_TOKEN,
+        }
+
+        for endpoint in (
+            ENDPOINT_ENABLE_FIXED_TIMER,
+            ENDPOINT_DISABLE_FIXED_TIMER,
+            ENDPOINT_DELETE_FIXED_TIMER,
+        ):
+            fake_dolphin_cloud.set_error(
+                endpoint, (200, json.dumps({"Success": "error"}))
+            )
+
+        assert await client.enable_fixed_timer("88") is False
+        assert await client.disable_fixed_timer("88") is False
+        assert await client.delete_fixed_timer("88") is False
+
+    @pytest.mark.parametrize(
+        "first_failure",
+        [
+            (HTTPStatus.UNAUTHORIZED, HTML_ERROR_BODY),
+            (HTTPStatus.FORBIDDEN, HTML_ERROR_BODY),
+            (200, json.dumps({"Error": "Session expired"})),
+        ],
+    )
+    async def test_fixed_methods_reauth_retry_and_failure_handling(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        first_failure: tuple[int, str],
+    ) -> None:
+        fake_dolphin_cloud.queue_response(
+            ENDPOINT_LOGIN,
+            _login_ok(TEST_SESSION_TOKEN),
+            _login_ok(TEST_REFRESHED_TOKEN),
+        )
+        fake_dolphin_cloud.queue_response(
+            ENDPOINT_GET_SETTINGS,
+            first_failure,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        fake_dolphin_cloud.queue_response(
+            ENDPOINT_SET_FIXED_TIMER,
+            _done_ok(),
+        )
+
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+        assert await client.login() is True
+
+        settings = await client.get_settings(DEVICE_ID_PRIMARY)
+        assert settings == {"isFixedTemperatureEnabled": "1"}
+        assert client.session_token == TEST_REFRESHED_TOKEN
+        assert (
+            await client.set_fixed_timer(
+                DEVICE_ID_PRIMARY, "07:00", "08:00", ["Sun"], False, 50, 2, True
+            )
+            is True
+        )
+
+        for failure in (
+            (500, HTML_ERROR_BODY),
+            (200, MALFORMED_JSON_BODY),
+            TimeoutError("timed out"),
+            (200, json.dumps({"Success": "nope"})),
+        ):
+            fake_dolphin_cloud.set_error(
+                ENDPOINT_SET_FIXED_TIMER,
+                failure,  # type: ignore[arg-type]
+            )
+            fake_dolphin_cloud.set_error(
+                ENDPOINT_EDIT_FIXED_TIMER,
+                failure,  # type: ignore[arg-type]
+            )
+            assert (
+                await client.set_fixed_timer(
+                    DEVICE_ID_PRIMARY,
+                    "07:00",
+                    "08:00",
+                    ["Sun"],
+                    False,
+                    50,
+                    2,
+                    True,
+                )
+                is False
+            )
+            assert (
+                await client.edit_fixed_timer(
+                    "901",
+                    DEVICE_ID_PRIMARY,
+                    "07:00",
+                    "08:00",
+                    ["Sun"],
+                    False,
+                    50,
+                    2,
+                    True,
+                )
+                is False
+            )
