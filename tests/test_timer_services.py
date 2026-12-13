@@ -970,8 +970,14 @@ def test_services_yaml_and_translations_quantity_metadata() -> None:
             yaml_fields["trigger_threshold"]["selector"]["number"]["max"]
             == MAX_TRIGGER_THRESHOLD
         )
-        assert yaml_fields[ATTR_PREHEAT_FOR_START_TIME]["name"] == "Preheat for start time"
-        assert "Preheat for start time" in yaml_fields["target_time_only"]["description"]
+        assert (
+            yaml_fields[ATTR_PREHEAT_FOR_START_TIME]["name"]
+            == "Preheat for start time"
+        )
+        assert (
+            "Preheat for start time"
+            in yaml_fields["target_time_only"]["description"]
+        )
         for field_name in yaml_fields:
             assert (
                 yaml_fields[field_name]["name"]
@@ -1556,7 +1562,7 @@ async def test_fixed_schedule_preheat_for_start_time_defaults_true_and_allows_fa
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """preheat_for_start_time defaults to True when omitted and allows explicit False."""
+    """Verify preheat_for_start_time defaults to True and allows explicit False."""
     entry = await _setup_entry(
         hass,
         fake_dolphin_cloud,

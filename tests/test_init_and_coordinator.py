@@ -37,6 +37,10 @@ from custom_components.dolphin_boiler.API.models import (
     Timer,
     User,
 )
+from custom_components.dolphin_boiler.API.timer_api import (
+    FixedTimerApi,
+    RegularTimerApi,
+)
 from custom_components.dolphin_boiler.const import (
     CONF_ENABLE_NATIVE_API,
     CONF_PASSWORD,
@@ -1054,7 +1058,8 @@ class TestUpdateCoordinator:
         native_api.get_settings = AsyncMock(
             return_value={"isFixedTemperatureEnabled": "0"}
         )
-        native_api.get_timers = AsyncMock(side_effect=[[timer], None])
+        native_api.timers = MagicMock(spec=RegularTimerApi)
+        native_api.timers.get_all = AsyncMock(side_effect=[[timer], None])
 
         coordinator = UpdateCoordinator(
             hass, mock_config_entry, dolphin, user, native_api=native_api
@@ -1080,7 +1085,8 @@ class TestUpdateCoordinator:
         dolphin = MagicMock(spec=Dolphin)
         dolphin.update = AsyncMock(side_effect=aiohttp.ClientError("boom"))
         native_api = MagicMock(spec=DolphinNative)
-        native_api.get_timers = AsyncMock()
+        native_api.timers = MagicMock(spec=RegularTimerApi)
+        native_api.timers.get_all = AsyncMock()
 
         coordinator = UpdateCoordinator(
             hass, mock_config_entry, dolphin, user, native_api=native_api
@@ -1089,7 +1095,7 @@ class TestUpdateCoordinator:
         with pytest.raises(UpdateFailed, match="Error communicating with Dolphin API"):
             await coordinator._async_update_data()
 
-        native_api.get_timers.assert_not_awaited()
+        native_api.timers.get_all.assert_not_awaited()
 
     async def test_async_update_data_degrades_gracefully_on_unexpected_exception(
         self,
@@ -1114,7 +1120,8 @@ class TestUpdateCoordinator:
         native_api.get_settings = AsyncMock(
             return_value={"isFixedTemperatureEnabled": "0"}
         )
-        native_api.get_timers = AsyncMock(
+        native_api.timers = MagicMock(spec=RegularTimerApi)
+        native_api.timers.get_all = AsyncMock(
             side_effect=[None, [timer], RuntimeError("unexpected timer crash")]
         )
 
@@ -1161,7 +1168,8 @@ class TestUpdateCoordinator:
         native_api.get_settings = AsyncMock(
             return_value={"isFixedTemperatureEnabled": "0"}
         )
-        native_api.get_timers = AsyncMock(
+        native_api.timers = MagicMock(spec=RegularTimerApi)
+        native_api.timers.get_all = AsyncMock(
             side_effect=[RuntimeError("initial crash"), []]
         )
 
@@ -1288,8 +1296,10 @@ class TestUpdateCoordinator:
                 None,
             ]
         )
-        native_api.get_timers = AsyncMock(return_value=[])
-        native_api.get_fixed_timers = AsyncMock(
+        native_api.timers = MagicMock(spec=RegularTimerApi)
+        native_api.timers.get_all = AsyncMock(return_value=[])
+        native_api.fixed_timers = MagicMock(spec=FixedTimerApi)
+        native_api.fixed_timers.get_all = AsyncMock(
             side_effect=[[fixed_timer], None, None]
         )
 
@@ -1400,8 +1410,10 @@ class TestUpdateCoordinator:
                 {"isFixedTemperatureEnabled": True},
             ]
         )
-        native_api.get_timers = AsyncMock(return_value=[])
-        native_api.get_fixed_timers = AsyncMock(return_value=[])
+        native_api.timers = MagicMock(spec=RegularTimerApi)
+        native_api.timers.get_all = AsyncMock(return_value=[])
+        native_api.fixed_timers = MagicMock(spec=FixedTimerApi)
+        native_api.fixed_timers.get_all = AsyncMock(return_value=[])
 
         coordinator = UpdateCoordinator(
             hass, mock_config_entry, dolphin, user, native_api=native_api
@@ -1413,8 +1425,8 @@ class TestUpdateCoordinator:
         assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
         assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
         assert first[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is False
-        native_api.get_timers.assert_not_awaited()
-        native_api.get_fixed_timers.assert_not_awaited()
+        native_api.timers.get_all.assert_not_awaited()
+        native_api.fixed_timers.get_all.assert_not_awaited()
         assert f"Failed to fetch settings for device {DEVICE_ID_PRIMARY}" in caplog.text
 
         # 2. Integer 1 enables fixed mode and syncs.

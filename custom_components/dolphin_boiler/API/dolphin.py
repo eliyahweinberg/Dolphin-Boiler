@@ -66,7 +66,9 @@ class Dolphin:
             ) as response:
                 if response.status != HTTPStatus.OK:
                     _LOGGER.error(
-                        "HTTP %s error while requesting %s", response.status, uri
+                        "HTTP %s error while requesting %s",
+                        response.status,
+                        uri,
                     )
                     return None
 
@@ -77,13 +79,21 @@ class Dolphin:
                 return json.loads(response_text)
 
         except TimeoutError as exception:
-            _LOGGER.error("Timeout error while requesting %s: %s", uri, exception)
+            _LOGGER.error(
+                "Timeout error while requesting %s: %s",
+                uri,
+                exception,
+            )
         except (
             aiohttp.ClientError,
             socket.gaierror,
             json.JSONDecodeError,
         ) as exception:
-            _LOGGER.error("Client error while requesting %s: %s", uri, exception)
+            _LOGGER.error(
+                "Client error while requesting %s: %s",
+                uri,
+                exception,
+            )
         return None
 
     async def update(self, user: User) -> dict[str, Device]:
@@ -98,7 +108,9 @@ class Dolphin:
                 PARAM_API_KEY: user.api,
             }
             response_data = await self.request(
-                ENDPOINT_GET_MAIN_SCREEN_DATA, METH_POST, payload
+                ENDPOINT_GET_MAIN_SCREEN_DATA,
+                METH_POST,
+                payload,
             )
             if not isinstance(response_data, dict):
                 raise aiohttp.ClientError(
@@ -144,7 +156,10 @@ class Dolphin:
         return self._user
 
     async def turnOnManually(
-        self, user: User, temperature: float | str, deviceName: str
+        self,
+        user: User,
+        temperature: float | str,
+        deviceName: str,
     ) -> bool:
         data = {
             PARAM_DEVICE_NAME: deviceName,
@@ -202,7 +217,10 @@ class Dolphin:
         return str(response[RESPONSE_KEY_IS_ENERGY_METER])
 
     async def turnOnFixedTemperature(
-        self, user: User, deviceName: str, temperature: float | str
+        self,
+        user: User,
+        deviceName: str,
+        temperature: float | str,
     ) -> bool:
         data = {
             PARAM_DEVICE_NAME: deviceName,
@@ -212,7 +230,9 @@ class Dolphin:
         }
 
         response = await self.request(
-            ENDPOINT_SET_FIXED_TEMPERATURE, METH_POST, data
+            ENDPOINT_SET_FIXED_TEMPERATURE,
+            METH_POST,
+            data,
         )
         return response is not None
 
@@ -224,6 +244,8 @@ class Dolphin:
         }
 
         response = await self.request(
-            ENDPOINT_TURN_OFF_FIXED_TEMPERATURE, METH_POST, data
+            ENDPOINT_TURN_OFF_FIXED_TEMPERATURE,
+            METH_POST,
+            data,
         )
         return response is not None

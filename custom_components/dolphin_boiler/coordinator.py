@@ -5,12 +5,14 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .API.dolphin import Device, Dolphin, User
 from .API.dolphin_native import DolphinNative
 from .API.models import parse_bool_flag
-from .const import DEFAULT_DEVICE_NAME, DOMAIN, UPDATE_INTERVAL
+from .const import DEFAULT_DEVICE_NAME, DOMAIN, MANUFACTURER, UPDATE_INTERVAL
+from .schedules import get_schedule_handler
 from .shower_counter import (
     ShowerPortionTable,
     build_shower_portion_table,
@@ -56,11 +58,13 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     def get_device_name(self, device: str) -> str:
         """Return the configured nickname for a device, or 'Dolphin'."""
         device_entry = next(
-            (i for i in self.user.device if i.get("deviceName") == device), None
+            (i for i in self.user.device if i.get("deviceName") == device),
+            None,
         )
         nickname = device_entry.get("nickname") if device_entry else None
         return (
-            nickname if isinstance(nickname, str) and nickname
+            nickname
+            if isinstance(nickname, str) and nickname
             else DEFAULT_DEVICE_NAME
         )
 
@@ -90,7 +94,9 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 self._shower_tables[device_name] = table
 
     async def _async_update_device_settings(
-        self, device_name: str, device: Device
+        self,
+        device_name: str,
+        device: Device,
     ) -> None:
         """Fetch device settings and preserve previous mode on failure."""
         if self.native_api is None:
@@ -100,7 +106,9 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             settings = await self.native_api.get_settings(device_name)
         except Exception as err:
             _LOGGER.warning(
-                "Failed to fetch settings for device %s: %s", device_name, err
+                "Failed to fetch settings for device %s: %s",
+                device_name,
+                err,
             )
             settings = None
         else:
@@ -109,7 +117,8 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 or SETTING_KEY_FIXED_TEMPERATURE_ENABLED not in settings
             ):
                 _LOGGER.warning(
-                    "Failed to fetch settings for device %s", device_name
+                    "Failed to fetch settings for device %s",
+                    device_name,
                 )
 
         if (
@@ -135,7 +144,9 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 device.fixed_timers = dict(previous.fixed_timers)
 
     async def _async_update_device_timers(
-        self, device_name: str, device: Device
+        self,
+        device_name: str,
+        device: Device,
     ) -> None:
         """Fetch active-mode timers for one device, preserving state on failure."""
         if self.native_api is None:
@@ -144,32 +155,29 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             self._preserve_previous_timers(device_name, device)
             return
 
-        is_fixed = device.is_fixed_temperature_enabled
+        handler = get_schedule_handler(device.is_fixed_temperature_enabled)
         try:
-            fetched: list[Any] | None = await (
-                self.native_api.get_fixed_timers(device_name)
-                if is_fixed
-                else self.native_api.get_timers(device_name)
+            fetched: list[Any] | None = await handler.async_fetch(
+                self.native_api,
+                device_name,
             )
         except Exception as err:
             _LOGGER.warning(
-                "Failed to fetch timers for device %s: %s", device_name, err
+                "Failed to fetch timers for device %s: %s",
+                device_name,
+                err,
             )
             fetched = None
         else:
             if fetched is None:
                 _LOGGER.warning(
-                    "Failed to fetch timers for device %s", device_name
+                    "Failed to fetch timers for device %s",
+                    device_name,
                 )
 
         if fetched is not None:
             by_id = {timer.id: timer for timer in fetched}
-            if is_fixed:
-                device.fixed_timers = by_id
-                device.timers = {}
-            else:
-                device.timers = by_id
-                device.fixed_timers = {}
+            handler.set_timers(device, by_id)
             self.timers_synced.add(device_name)
         else:
             self._preserve_previous_timers(device_name, device)
@@ -189,3 +197,12 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 await self._async_update_device_timers(device_name, device)
 
         return devices
+
+
+def build_device_info(coordinator: UpdateCoordinator, device: str) -> DeviceInfo:
+    """Build Home Assistant DeviceInfo for a Dolphin boiler device."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, device)},
+        manufacturer=MANUFACTURER,
+        name=coordinator.get_device_name(device),
+    )

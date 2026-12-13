@@ -32,8 +32,56 @@ _NON_TIMER_SWITCH_SUFFIXES = (
 )
 
 
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up Dolphin from a config entry."""
+    username = entry.data.get(CONF_USERNAME)
+    password = entry.data.get(CONF_PASSWORD)
+    if not isinstance(username, str) or not isinstance(password, str):
+        return False
+
+    dolphin, user = await _async_create_dolphin_client(hass, username, password)
+    native_api = await _async_create_native_client(hass, entry, username, password)
+    coordinator = UpdateCoordinator(
+        hass,
+        entry,
+        dolphin,
+        user,
+        native_api=native_api,
+    )
+    await coordinator.async_config_entry_first_refresh()
+
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    if native_api is None:
+        _remove_stale_timer_entities(hass, entry, coordinator)
+
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        if not hass.data[DOMAIN]:
+            del hass.data[DOMAIN]
+        raise
+
+    async_register_services(hass)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload Dolphin config entry."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok:
+        hass.data[DOMAIN].pop(entry.entry_id)
+        if not hass.data[DOMAIN]:
+            del hass.data[DOMAIN]
+            async_unregister_services(hass)
+
+    return unload_ok
+
+
 def _is_timer_switch_unique_id(
-    unique_id: str, timer_prefixes: tuple[str, ...]
+    unique_id: str,
+    timer_prefixes: tuple[str, ...],
 ) -> bool:
     """Return True if a switch entity unique_id identifies a native-API switch."""
     if timer_prefixes:
@@ -45,7 +93,9 @@ def _is_timer_switch_unique_id(
 
 
 async def _async_create_dolphin_client(
-    hass: HomeAssistant, username: str, password: str
+    hass: HomeAssistant,
+    username: str,
+    password: str,
 ) -> tuple[Dolphin, User]:
     """Authenticate legacy Dolphin client and fetch user devices."""
     dolphin = Dolphin(async_get_clientsession(hass))
@@ -101,7 +151,8 @@ def _remove_stale_timer_entities(
         er.async_entries_for_config_entry(ent_reg, entry.entry_id)
     ):
         if ent_entry.domain == Platform.SWITCH and _is_timer_switch_unique_id(
-            ent_entry.unique_id, timer_prefixes
+            ent_entry.unique_id,
+            timer_prefixes,
         ):
             ent_reg.async_remove(ent_entry.entity_id)
 
@@ -109,46 +160,3 @@ def _remove_stale_timer_entities(
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload Dolphin config entry when options are updated."""
     await hass.config_entries.async_reload(entry.entry_id)
-
-
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Dolphin from a config entry."""
-    username = entry.data.get(CONF_USERNAME)
-    password = entry.data.get(CONF_PASSWORD)
-    if not isinstance(username, str) or not isinstance(password, str):
-        return False
-
-    dolphin, user = await _async_create_dolphin_client(hass, username, password)
-    native_api = await _async_create_native_client(hass, entry, username, password)
-    coordinator = UpdateCoordinator(
-        hass, entry, dolphin, user, native_api=native_api
-    )
-    await coordinator.async_config_entry_first_refresh()
-
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
-    if native_api is None:
-        _remove_stale_timer_entities(hass, entry, coordinator)
-
-    try:
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    except Exception:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-        if not hass.data[DOMAIN]:
-            del hass.data[DOMAIN]
-        raise
-
-    async_register_services(hass)
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-    return True
-
-
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload Dolphin config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
-        if not hass.data[DOMAIN]:
-            del hass.data[DOMAIN]
-            async_unregister_services(hass)
-
-    return unload_ok

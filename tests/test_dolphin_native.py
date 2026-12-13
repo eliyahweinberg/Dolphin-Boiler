@@ -32,7 +32,7 @@ from custom_components.dolphin_boiler.API.dolphin_native import (
     ENDPOINT_SET_FIXED_TIMER,
     ENDPOINT_SET_TIMER,
     DolphinNative,
-    _get_ci,
+    _get_case_insensitive,
     _is_auth_error,
     _is_success,
     _normalize_hhmm,
@@ -1090,13 +1090,13 @@ class TestHelpers:
     def test_normalize_hhmm(self, raw: str, expected: str) -> None:
         assert _normalize_hhmm(raw) == expected
 
-    def test_get_ci_lookup(self) -> None:
+    def test_get_case_insensitive_lookup(self) -> None:
         data: dict[Any, Any] = {123: "num", "error": "boom", "Success": "done"}
-        assert _get_ci(data, "Error") == "boom"
-        assert _get_ci(data, "ERROR") == "boom"
-        assert _get_ci(data, "success") == "done"
-        assert _get_ci(data, "Success") == "done"
-        assert _get_ci(data, "missing") is None
+        assert _get_case_insensitive(data, "Error") == "boom"
+        assert _get_case_insensitive(data, "ERROR") == "boom"
+        assert _get_case_insensitive(data, "success") == "done"
+        assert _get_case_insensitive(data, "Success") == "done"
+        assert _get_case_insensitive(data, "missing") is None
 
     @pytest.mark.parametrize(
         ("payload", "expected"),

@@ -44,8 +44,8 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DAYS,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
-    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_LABEL,
+    ATTR_PREHEAT_FOR_START_TIME,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
     ATTR_TEMPERATURE,
@@ -61,16 +61,18 @@ from custom_components.dolphin_boiler.const import (
     SCHEDULE_UNIQUE_ID_MARKER,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
+from custom_components.dolphin_boiler.schedules.formatting import format_schedule_days
 from custom_components.dolphin_boiler.switch import (
     DropSwitch,
     FixedTemperature,
-    FixedTemperatureScheduleModeSwitch,
-    FixedTemperatureTimerSwitch,
     ShabbatSwitch,
-    TimerSwitch,
     async_setup_entry,
 )
-from custom_components.dolphin_boiler.timer_form import format_schedule_days
+from custom_components.dolphin_boiler.timer_switch import (
+    FixedTemperatureScheduleModeSwitch,
+    FixedTemperatureTimerSwitch,
+    TimerSwitch,
+)
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,

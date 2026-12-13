@@ -14,19 +14,17 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     ATTR_ESTIMATED_TARGET_TIME,
     DOMAIN,
-    MANUFACTURER,
     MAX_TEMP,
     MIN_TEMP,
     TARGET_TEMP_STEP,
 )
-from .coordinator import UpdateCoordinator
+from .coordinator import UpdateCoordinator, build_device_info
 
 OPERATION_LIST = [STATE_ELECTRIC, STATE_OFF]
 
@@ -62,18 +60,17 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
     )
 
     def __init__(
-        self, hass: HomeAssistant, coordinator: UpdateCoordinator, device: str
+        self,
+        hass: HomeAssistant,
+        coordinator: UpdateCoordinator,
+        device: str,
     ) -> None:
         super().__init__(coordinator)
         self._device = device
         self._hass = hass
         self._attr_unique_id = f"{Platform.WATER_HEATER}.{device.lower()}"
         self._attr_name = coordinator.get_device_name(device)
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device)},
-            manufacturer=MANUFACTURER,
-            name=self._attr_name,
-        )
+        self._attr_device_info = build_device_info(coordinator, device)
 
     @property
     def native_current_temperature(self) -> float | None:
@@ -139,13 +136,17 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
         device_data = self.coordinator.data[self._device]
         if device_data.temperature is None or temperature >= device_data.temperature:
             turned_on = await self.coordinator.dolphin.turnOnManually(
-                self.coordinator.user, temperature, self._device
+                self.coordinator.user,
+                temperature,
+                self._device,
             )
             if not turned_on:
                 return
             if device_data.fixedTemperature:
                 fixed_updated = await self.coordinator.dolphin.turnOnFixedTemperature(
-                    self.coordinator.user, self._device, temperature
+                    self.coordinator.user,
+                    self._device,
+                    temperature,
                 )
                 if not fixed_updated:
                     _LOGGER.warning(
@@ -167,14 +168,18 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
         device_data = self.coordinator.data[self._device]
         if operation_mode == STATE_OFF and device_data.power:
             turned_off = await self.coordinator.dolphin.turnOffManually(
-                self.coordinator.user, self._device
+                self.coordinator.user,
+                self._device,
             )
             if not turned_off:
                 return
 
             if device_data.fixedTemperature:
-                fixed_turned_off = await self.coordinator.dolphin.turnOffFixedTemperature(  # noqa: E501
-                    self.coordinator.user, self._device
+                fixed_turned_off = (
+                    await self.coordinator.dolphin.turnOffFixedTemperature(
+                        self.coordinator.user,
+                        self._device,
+                    )
                 )
                 if fixed_turned_off:
                     device_data.fixedTemperature = False
@@ -183,7 +188,9 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
 
         elif operation_mode == STATE_ELECTRIC and not device_data.power:
             turned_on = await self.coordinator.dolphin.turnOnManually(
-                self.coordinator.user, self._attr_max_temp, self._device
+                self.coordinator.user,
+                self._attr_max_temp,
+                self._device,
             )
             if not turned_on:
                 return

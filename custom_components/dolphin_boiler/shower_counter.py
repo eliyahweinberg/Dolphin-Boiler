@@ -75,6 +75,75 @@ class ShowerPortionTable:
         return self.showers_to_degrees[_format_shower_count(showers)]
 
 
+def parse_shower_points(
+    raw_showers: list[dict[str, Any]] | None,
+) -> tuple[tuple[int, float], ...]:
+    """Parse valid (drop, temp) pairs from API showerTemperature payloads."""
+    if not isinstance(raw_showers, list):
+        return ()
+
+    points_by_drop: dict[int, float] = {}
+    for idx, item in enumerate(raw_showers, start=1):
+        if not isinstance(item, dict):
+            continue
+        temp = _parse_positive_float(item.get(SHOWER_TEMP_KEY))
+        if temp is None:
+            continue
+        drop = _parse_positive_int(item.get(SHOWER_DROP_KEY))
+        points_by_drop[drop if drop is not None else idx] = temp
+
+    return tuple(sorted(points_by_drop.items()))
+
+
+def build_shower_portion_table(
+    points: tuple[tuple[int, float], ...],
+) -> ShowerPortionTable | None:
+    """Build a ShowerPortionTable with lookup maps from (drop, temp) points."""
+    if not points:
+        return None
+
+    first_drop, first_temp = points[0]
+    base_temp = _compute_base_temp(points)
+
+    segments: list[ShowerPortionSegment] = []
+    if first_temp > base_temp:
+        segments.append(
+            _make_segment(base_temp, first_temp, MIN_SHOWER_COUNT, first_drop)
+        )
+
+    for (start_drop, start_temp), (end_drop, end_temp) in zip(
+        points,
+        points[1:],
+        strict=False,
+    ):
+        if end_temp > start_temp:
+            segments.append(
+                _make_segment(start_temp, end_temp, start_drop, end_drop)
+            )
+
+    segment_tuple = tuple(segments)
+    max_showers, max_temp = points[-1]
+    return ShowerPortionTable(
+        source_points=points,
+        min_temp=base_temp,
+        max_temp=max_temp,
+        max_showers=max_showers,
+        segments=segment_tuple,
+        degrees_to_showers=_build_degrees_to_showers_map(
+            segment_tuple,
+            base_temp,
+            max_temp,
+            max_showers,
+        ),
+        showers_to_degrees=_build_showers_to_degrees_map(
+            segment_tuple,
+            base_temp,
+            max_temp,
+            max_showers,
+        ),
+    )
+
+
 def _is_valid_number(value: float | None) -> bool:
     """Return True if value is a finite non-boolean number."""
     return (
@@ -230,7 +299,11 @@ def _build_degrees_to_showers_map(
     return MappingProxyType(
         {
             degree: _calculate_showers_from_segments(
-                degree, segments, min_temp, max_temp, max_showers
+                degree,
+                segments,
+                min_temp,
+                max_temp,
+                max_showers,
             )
             for degree in range(min_degree, max_degree + 1)
         }
@@ -250,70 +323,13 @@ def _build_showers_to_degrees_map(
         {
             (key := _format_shower_count(step / _SHOWER_STEP_SCALE)): (
                 _calculate_degrees_from_segments(
-                    key, segments, min_temp, max_temp, max_showers
+                    key,
+                    segments,
+                    min_temp,
+                    max_temp,
+                    max_showers,
                 )
             )
             for step in range(start_step, end_step + 1)
         }
-    )
-
-
-def parse_shower_points(
-    raw_showers: list[dict[str, Any]] | None,
-) -> tuple[tuple[int, float], ...]:
-    """Parse valid (drop, temp) pairs from API showerTemperature payloads."""
-    if not isinstance(raw_showers, list):
-        return ()
-
-    points_by_drop: dict[int, float] = {}
-    for idx, item in enumerate(raw_showers, start=1):
-        if not isinstance(item, dict):
-            continue
-        temp = _parse_positive_float(item.get(SHOWER_TEMP_KEY))
-        if temp is None:
-            continue
-        drop = _parse_positive_int(item.get(SHOWER_DROP_KEY))
-        points_by_drop[drop if drop is not None else idx] = temp
-
-    return tuple(sorted(points_by_drop.items()))
-
-
-def build_shower_portion_table(
-    points: tuple[tuple[int, float], ...],
-) -> ShowerPortionTable | None:
-    """Build a ShowerPortionTable with lookup maps from (drop, temp) points."""
-    if not points:
-        return None
-
-    first_drop, first_temp = points[0]
-    base_temp = _compute_base_temp(points)
-
-    segments: list[ShowerPortionSegment] = []
-    if first_temp > base_temp:
-        segments.append(
-            _make_segment(base_temp, first_temp, MIN_SHOWER_COUNT, first_drop)
-        )
-
-    for (start_drop, start_temp), (end_drop, end_temp) in zip(
-        points, points[1:], strict=False
-    ):
-        if end_temp > start_temp:
-            segments.append(
-                _make_segment(start_temp, end_temp, start_drop, end_drop)
-            )
-
-    segment_tuple = tuple(segments)
-    max_showers, max_temp = points[-1]
-    return ShowerPortionTable(
-        source_points=points,
-        min_temp=base_temp,
-        max_temp=max_temp,
-        max_showers=max_showers,
-        segments=segment_tuple,
-        degrees_to_showers=_build_degrees_to_showers_map(
-            segment_tuple, base_temp, max_temp, max_showers
-        ),
-        showers_to_degrees=_build_showers_to_degrees_map(
-            segment_tuple, base_temp, max_temp, max_showers
-        ),
     )

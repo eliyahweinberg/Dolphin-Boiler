@@ -26,6 +26,10 @@ from custom_components.dolphin_boiler.API.models import (
     Timer,
     User,
 )
+from custom_components.dolphin_boiler.API.timer_api import (
+    FixedTimerApi,
+    RegularTimerApi,
+)
 from custom_components.dolphin_boiler.config_flow import (
     DolphinOptionsFlow,
     is_native_api_enabled,
@@ -49,9 +53,9 @@ from custom_components.dolphin_boiler.const import (
     DOMAIN,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
-from custom_components.dolphin_boiler.timer_form import (
+from custom_components.dolphin_boiler.schedules.fixed import FIXED_SCHEDULE
+from custom_components.dolphin_boiler.schedules.formatting import (
     add_one_minute,
-    format_fixed_schedule_summary,
     is_one_minute_window,
 )
 from tests.conftest import FakeDolphinCloud
@@ -675,12 +679,14 @@ def _setup_loaded_entry(
     native_api: AsyncMock | None = None
     if with_native_api:
         native_api = AsyncMock(spec=DolphinNative)
-        native_api.set_timer = AsyncMock(return_value=True)
-        native_api.edit_timer = AsyncMock(return_value=True)
-        native_api.delete_timer = AsyncMock(return_value=True)
-        native_api.set_fixed_timer = AsyncMock(return_value=True)
-        native_api.edit_fixed_timer = AsyncMock(return_value=True)
-        native_api.delete_fixed_timer = AsyncMock(return_value=True)
+        native_api.timers = AsyncMock(spec=RegularTimerApi)
+        native_api.timers.set = AsyncMock(return_value=True)
+        native_api.timers.edit = AsyncMock(return_value=True)
+        native_api.timers.delete = AsyncMock(return_value=True)
+        native_api.fixed_timers = AsyncMock(spec=FixedTimerApi)
+        native_api.fixed_timers.set = AsyncMock(return_value=True)
+        native_api.fixed_timers.edit = AsyncMock(return_value=True)
+        native_api.fixed_timers.delete = AsyncMock(return_value=True)
 
     coordinator = UpdateCoordinator(
         hass,
@@ -845,7 +851,7 @@ class TestOptionsFlowMenuAndTimers:
 
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
-        native_api.set_timer.assert_awaited_once_with(
+        native_api.timers.set.assert_awaited_once_with(
             "DEV_001", "06:30:00", ["Sun", "Tue"], False, 60
         )
         coordinator.async_refresh.assert_awaited_once()
@@ -885,7 +891,7 @@ class TestOptionsFlowMenuAndTimers:
 
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
-        native_api.set_timer.assert_awaited_once_with(
+        native_api.timers.set.assert_awaited_once_with(
             "DEV_002", "20:15:00", [], True, 2
         )
         coordinator.async_refresh.assert_awaited_once()
@@ -944,7 +950,7 @@ class TestOptionsFlowMenuAndTimers:
         assert result["type"] is FlowResultType.FORM
         assert result["step_id"] == "add_schedule"
         assert result["errors"] == {"base": expected_error}
-        native_api.set_timer.assert_not_awaited()
+        native_api.timers.set.assert_not_awaited()
         coordinator.async_refresh.assert_not_awaited()
 
     async def test_add_timer_api_failure_preserves_input_and_recovers(
@@ -952,7 +958,7 @@ class TestOptionsFlowMenuAndTimers:
     ) -> None:
         entry, coordinator, native_api = _setup_loaded_entry(hass)
         assert native_api is not None
-        native_api.set_timer.return_value = False
+        native_api.timers.set.return_value = False
 
         menu_result = await hass.config_entries.options.async_init(entry.entry_id)
         add_form = await hass.config_entries.options.async_configure(
@@ -982,7 +988,7 @@ class TestOptionsFlowMenuAndTimers:
         }
         coordinator.async_refresh.assert_not_awaited()
 
-        native_api.set_timer.return_value = True
+        native_api.timers.set.return_value = True
         recovered = await hass.config_entries.options.async_configure(
             failed["flow_id"],
             user_input={
@@ -1077,7 +1083,7 @@ class TestOptionsFlowMenuAndTimers:
         assert invalid_edit["errors"] == {"base": "days_required"}
 
         # API failure on edit_schedule_details preserves input
-        native_api.edit_timer.return_value = False
+        native_api.timers.edit.return_value = False
         failed_edit = await hass.config_entries.options.async_configure(
             invalid_edit["flow_id"],
             user_input={
@@ -1100,7 +1106,7 @@ class TestOptionsFlowMenuAndTimers:
         }
 
         # Retry succeeds
-        native_api.edit_timer.return_value = True
+        native_api.timers.edit.return_value = True
         updated = await hass.config_entries.options.async_configure(
             failed_edit["flow_id"],
             user_input={
@@ -1113,7 +1119,7 @@ class TestOptionsFlowMenuAndTimers:
 
         assert updated["type"] is FlowResultType.ABORT
         assert updated["reason"] == "schedule_updated"
-        native_api.edit_timer.assert_awaited_with(
+        native_api.timers.edit.assert_awaited_with(
             "t1", "AA:BB:CC", "09:15:00", ["Mon"], False, 62
         )
         coordinator.async_refresh.assert_awaited_once()
@@ -1194,7 +1200,7 @@ class TestOptionsFlowMenuAndTimers:
         assert "Main Boiler:" not in options[0]["label"]
         timer_key = options[0]["value"]
 
-        native_api.delete_timer.return_value = False
+        native_api.timers.delete.return_value = False
         failed = await hass.config_entries.options.async_configure(
             delete_form["flow_id"],
             user_input={ATTR_SCHEDULE_ID: timer_key},
@@ -1204,14 +1210,14 @@ class TestOptionsFlowMenuAndTimers:
         assert failed["errors"] == {"base": "schedule_action_failed"}
         coordinator.async_refresh.assert_not_awaited()
 
-        native_api.delete_timer.return_value = True
+        native_api.timers.delete.return_value = True
         deleted = await hass.config_entries.options.async_configure(
             failed["flow_id"],
             user_input={ATTR_SCHEDULE_ID: timer_key},
         )
         assert deleted["type"] is FlowResultType.ABORT
         assert deleted["reason"] == "schedule_deleted"
-        native_api.delete_timer.assert_awaited_with("t99")
+        native_api.timers.delete.assert_awaited_with("t99")
         coordinator.async_refresh.assert_awaited_once()
 
     async def test_schedule_select_labels_match_configured_shower_temperatures(
@@ -1441,13 +1447,13 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
-        native_api.set_fixed_timer.assert_awaited_once_with(
+        native_api.fixed_timers.set.assert_awaited_once_with(
             "DEV_001", "23:59:00", "00:00", [], True, 55, 4, True
         )
         coordinator.async_refresh.assert_awaited_once()
 
         # 2. Range schedule with overnight window (22:00 -> 06:00)
-        native_api.set_fixed_timer.reset_mock()
+        native_api.fixed_timers.set.reset_mock()
         menu_2 = await hass.config_entries.options.async_init(entry.entry_id)
         add_form_2 = await hass.config_entries.options.async_configure(
             menu_2["flow_id"],
@@ -1468,7 +1474,7 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert result_2["type"] is FlowResultType.ABORT
         assert result_2["reason"] == "schedule_added"
-        native_api.set_fixed_timer.assert_awaited_once_with(
+        native_api.fixed_timers.set.assert_awaited_once_with(
             "DEV_001", "22:00:00", "06:00:00", ["Sun", "Thu"], False, 48, 2, False
         )
 
@@ -1512,7 +1518,7 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
-        native_api.set_fixed_timer.assert_awaited_once_with(
+        native_api.fixed_timers.set.assert_awaited_once_with(
             "DEV_002", "07:00:00", "09:00:00", ["Mon"], False, 52, 5, True
         )
         coordinator.async_refresh.assert_awaited_once()
@@ -1561,7 +1567,7 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert reg_done["type"] is FlowResultType.ABORT
         assert reg_done["reason"] == "schedule_added"
-        native_api.set_timer.assert_awaited_once_with(
+        native_api.timers.set.assert_awaited_once_with(
             "DEV_REG", "07:00:00", ["Sun"], False, 45
         )
 
@@ -1751,7 +1757,7 @@ class TestOptionsFlowMenuAndTimers:
         direct_flow.handler = entry.entry_id
         direct_flow._edit_device = "DEV_001"
         direct_flow._edit_timer_id = "f1"
-        direct_flow._edit_is_fixed = True
+        direct_flow._edit_schedule = FIXED_SCHEDULE
         with patch.object(
             DolphinOptionsFlow, "config_entry", new=entry, create=True
         ):
@@ -1817,7 +1823,7 @@ class TestOptionsFlowMenuAndTimers:
                 assert direct_res["errors"] == {"base": expected_error}
 
         # API failure recovery
-        native_api.edit_fixed_timer.return_value = False
+        native_api.fixed_timers.edit.return_value = False
         failed = await hass.config_entries.options.async_configure(
             flow_id,
             user_input={
@@ -1834,7 +1840,7 @@ class TestOptionsFlowMenuAndTimers:
         assert failed["type"] is FlowResultType.FORM
         assert failed["errors"] == {"base": "schedule_action_failed"}
 
-        native_api.edit_fixed_timer.return_value = True
+        native_api.fixed_timers.edit.return_value = True
         updated = await hass.config_entries.options.async_configure(
             failed["flow_id"],
             user_input={
@@ -1850,7 +1856,7 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert updated["type"] is FlowResultType.ABORT
         assert updated["reason"] == "schedule_updated"
-        native_api.edit_fixed_timer.assert_awaited_with(
+        native_api.fixed_timers.edit.assert_awaited_with(
             "f1", "DEV_001", "08:00:00", "09:30:00", ["Tue"], False, 54, 3, False
         )
 
@@ -1941,8 +1947,8 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert done_fix["type"] is FlowResultType.ABORT
         assert done_fix["reason"] == "schedule_deleted"
-        native_api.delete_fixed_timer.assert_awaited_once_with("f1")
-        native_api.delete_timer.assert_not_awaited()
+        native_api.fixed_timers.delete.assert_awaited_once_with("f1")
+        native_api.timers.delete.assert_not_awaited()
 
         # Delete regular timer second
         menu_2 = await hass.config_entries.options.async_init(entry.entry_id)
@@ -1956,7 +1962,7 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert done_reg["type"] is FlowResultType.ABORT
         assert done_reg["reason"] == "schedule_deleted"
-        native_api.delete_timer.assert_awaited_once_with("t1")
+        native_api.timers.delete.assert_awaited_once_with("t1")
         assert coordinator.async_refresh.await_count == 2
 
     async def test_add_schedule_aborts_when_device_not_in_settings_synced(
@@ -2002,7 +2008,7 @@ class TestOptionsFlowMenuAndTimers:
         )
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_mode_changed"
-        native_api.set_timer.assert_not_awaited()
+        native_api.timers.set.assert_not_awaited()
 
     async def test_cross_mode_timer_id_collision_aborts_schedule_not_found(
         self, hass: HomeAssistant
@@ -2148,9 +2154,11 @@ def test_timer_form_fixed_helpers() -> None:
         trigger_threshold=0,
         temperature=None,
     )
-    assert format_fixed_schedule_summary(begin_only, None) == "07:00 Sun · 50°"
-    assert format_fixed_schedule_summary(end_only, None) == "08:00 Sun"
-    assert format_fixed_schedule_summary(empty, None, fallback="--:--") == "--:--"
+    assert FIXED_SCHEDULE.format_summary(begin_only, None) == "07:00 Sun · 50°"
+    assert FIXED_SCHEDULE.format_summary(end_only, None) == "08:00 Sun"
+    assert (
+        FIXED_SCHEDULE.format_summary(empty, None, fallback="--:--") == "--:--"
+    )
 
 
 def test_strings_and_english_translations_in_sync() -> None:
@@ -2208,7 +2216,10 @@ def test_strings_and_english_translations_in_sync() -> None:
     }
     for step_id in ("add_fixed_schedule", "edit_fixed_schedule_details"):
         step_strings = options["step"][step_id]
-        assert step_strings["data"][ATTR_PREHEAT_FOR_START_TIME] == "Preheat for start time"
+        assert (
+            step_strings["data"][ATTR_PREHEAT_FOR_START_TIME]
+            == "Preheat for start time"
+        )
         assert (
             "Preheat for start time"
             in step_strings["data_description"][ATTR_TARGET_TIME_ONLY]
