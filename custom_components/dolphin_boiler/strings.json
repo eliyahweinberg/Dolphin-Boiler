@@ -7,10 +7,10 @@
         "data": {
           "Username": "Email",
           "Password": "Password",
-          "enable_native_api": "Enable native mobile API (schedules)"
+          "enable_native_api": "Enable native mobile API (experimental, schedules)"
         },
         "data_description": {
-          "enable_native_api": "Optional: enables managing Dolphin schedules via the native mobile API using the same account credentials."
+          "enable_native_api": "Optional (experimental): enables managing Dolphin schedules via the undocumented native mobile API using the same account credentials."
         }
       },
       "schedule_label_option": {
@@ -105,11 +105,11 @@
       "settings": {
         "title": "Dolphin Boiler Settings",
         "data": {
-          "enable_native_api": "Enable native mobile API (schedules)",
+          "enable_native_api": "Enable native mobile API (experimental, schedules)",
           "enable_schedule_label": "Assign Home Assistant label to schedule switches"
         },
         "data_description": {
-          "enable_native_api": "Optional: enables managing Dolphin schedules via the native mobile API using the stored account credentials.",
+          "enable_native_api": "Optional (experimental): enables managing Dolphin schedules via the undocumented native mobile API using the stored account credentials.",
           "enable_schedule_label": "When enabled, Dolphin schedule switches are automatically tagged with a Home Assistant label."
         }
       },

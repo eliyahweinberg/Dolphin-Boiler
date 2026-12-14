@@ -18,6 +18,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import TextSelector, TextSelectorType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin_boiler.API.dolphin_native import (
@@ -89,6 +90,16 @@ def _schema_defaults(schema: vol.Schema) -> dict[Any, Any]:
     }
 
 
+def _assert_password_selector(schema: vol.Schema) -> None:
+    """Assert CONF_PASSWORD uses a password TextSelector."""
+    for key, validator in schema.schema.items():
+        if key.schema == CONF_PASSWORD:
+            assert isinstance(validator, TextSelector)
+            assert validator.config["type"] == TextSelectorType.PASSWORD
+            return
+    raise AssertionError(f"{CONF_PASSWORD} not found in schema")
+
+
 def _native_login_ok(token: str = "native-session-token") -> tuple[int, str]:
     """Return a successful /API/login.php response tuple."""
     return (200, json.dumps({"sessionToken": token}))
@@ -120,6 +131,19 @@ class TestConfigFlow:
             CONF_PASSWORD: vol.UNDEFINED,
             CONF_ENABLE_NATIVE_API: False,
         }
+
+    async def test_user_form_uses_password_selector(
+        self, hass: HomeAssistant
+    ) -> None:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "user"
+        schema = result["data_schema"]
+        assert schema is not None
+        _assert_password_selector(schema)
 
     async def test_user_flow_success_creates_entry_with_trimmed_username(
         self,
@@ -201,7 +225,7 @@ class TestConfigFlow:
             assert failed_schema is not None
             assert _schema_defaults(failed_schema) == {
                 CONF_USERNAME: TEST_USERNAME,
-                CONF_PASSWORD: "wrong-password",
+                CONF_PASSWORD: vol.UNDEFINED,
                 CONF_ENABLE_NATIVE_API: False,
             }
 
@@ -461,7 +485,7 @@ class TestConfigFlow:
             assert failed_schema is not None
             assert _schema_defaults(failed_schema) == {
                 CONF_USERNAME: TEST_USERNAME,
-                CONF_PASSWORD: TEST_PASSWORD,
+                CONF_PASSWORD: vol.UNDEFINED,
                 CONF_ENABLE_NATIVE_API: True,
             }
 
@@ -521,6 +545,7 @@ class TestConfigFlow:
         schema = result["data_schema"]
         assert schema is not None
         assert _schema_defaults(schema)[CONF_ENABLE_NATIVE_API] is True
+        assert _schema_defaults(schema)[CONF_PASSWORD] is vol.UNDEFINED
         mock_native_login.assert_not_awaited()
         assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
 
@@ -3340,6 +3365,11 @@ class TestReauthAndReconfigureFlows:
             assert failed["type"] is FlowResultType.FORM
             assert failed["step_id"] == "reauth_confirm"
             assert failed["errors"] == {"base": "auth"}
+            assert failed["data_schema"] is not None
+            assert _schema_defaults(failed["data_schema"]) == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: vol.UNDEFINED,
+            }
 
             recovered = await hass.config_entries.flow.async_configure(
                 failed["flow_id"],
@@ -3391,6 +3421,11 @@ class TestReauthAndReconfigureFlows:
             assert failed["type"] is FlowResultType.FORM
             assert failed["step_id"] == "reauth_confirm"
             assert failed["errors"] == {"base": "native_auth"}
+            assert failed["data_schema"] is not None
+            assert _schema_defaults(failed["data_schema"]) == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: vol.UNDEFINED,
+            }
 
             fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
             recovered = await hass.config_entries.flow.async_configure(
@@ -3546,6 +3581,11 @@ class TestReauthAndReconfigureFlows:
             assert bad_cloud["type"] is FlowResultType.FORM
             assert bad_cloud["step_id"] == "reconfigure"
             assert bad_cloud["errors"] == {"base": "auth"}
+            assert bad_cloud["data_schema"] is not None
+            assert _schema_defaults(bad_cloud["data_schema"]) == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: vol.UNDEFINED,
+            }
 
             bad_native = await hass.config_entries.flow.async_configure(
                 bad_cloud["flow_id"],
@@ -3557,6 +3597,11 @@ class TestReauthAndReconfigureFlows:
             assert bad_native["type"] is FlowResultType.FORM
             assert bad_native["step_id"] == "reconfigure"
             assert bad_native["errors"] == {"base": "native_auth"}
+            assert bad_native["data_schema"] is not None
+            assert _schema_defaults(bad_native["data_schema"]) == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: vol.UNDEFINED,
+            }
 
             fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
             recovered = await hass.config_entries.flow.async_configure(
@@ -3571,6 +3616,49 @@ class TestReauthAndReconfigureFlows:
         assert recovered["type"] is FlowResultType.ABORT
         assert recovered["reason"] == "reconfigure_successful"
         mock_setup.assert_awaited_once()
+
+    async def test_reauth_confirm_uses_password_selector(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        mock_config_entry.add_to_hass(hass)
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={
+                "source": config_entries.SOURCE_REAUTH,
+                "entry_id": mock_config_entry.entry_id,
+            },
+            data=mock_config_entry.data,
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reauth_confirm"
+        schema = result["data_schema"]
+        assert schema is not None
+        _assert_password_selector(schema)
+
+    async def test_reconfigure_uses_password_selector(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        mock_config_entry.add_to_hass(hass)
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={
+                "source": config_entries.SOURCE_RECONFIGURE,
+                "entry_id": mock_config_entry.entry_id,
+            },
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reconfigure"
+        schema = result["data_schema"]
+        assert schema is not None
+        _assert_password_selector(schema)
 
 
 def test_strings_and_english_translations_in_sync() -> None:

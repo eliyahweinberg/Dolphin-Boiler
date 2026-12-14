@@ -11,7 +11,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .API.dolphin import Dolphin, DolphinAuthError, DolphinError
-from .API.dolphin_native import DolphinNative
+from .API.dolphin_native import DolphinNative, DolphinNativeAuthError
 from .config_flow import is_native_api_enabled
 from .const import (
     DOMAIN,
@@ -124,8 +124,12 @@ async def _async_create_native_client(
     if not is_native_api_enabled(entry):
         return None
     native_api = DolphinNative(async_get_clientsession(hass), username, password)
-    if not await native_api.login():
-        raise ConfigEntryNotReady("Failed to authenticate with Dolphin native API")
+    try:
+        logged_in = await native_api.login()
+    except DolphinNativeAuthError as err:
+        raise ConfigEntryAuthFailed(str(err)) from err
+    if not logged_in:
+        raise ConfigEntryNotReady("Failed to connect to Dolphin native API")
     return native_api
 
 

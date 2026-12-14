@@ -54,14 +54,16 @@ A device is created for each dolphin unit. Each device contains:
 - `Electric current sensor (on supported devices)`
 - `Estimated target time sensor`
 - `Fixed temperature switch`
-- `Fixed temperature schedule mode switch` *(optional, when Native Mobile API is enabled)*
+- `Fixed temperature schedule mode switch` *(optional, experimental, when Native Mobile API is enabled)*
 - `Sabbath mode switch`
 - `Shower switches`
-- `Schedule switches` *(optional, when Native Mobile API is enabled)*
+- `Schedule switches` *(optional, experimental, when Native Mobile API is enabled)*
 
-## Native Mobile API & Schedules (Optional)
+## Native Mobile API & Schedules (Optional, Experimental)
 
-During initial integration setup, you can toggle the **Enable native mobile API (schedules)** switch (disabled by default), or enable/disable it later under **Settings → Devices & Services → Dolphin Boiler → Configure → Integration settings**. You can also optionally enable **Assign Home Assistant label to schedule switches** (disabled by default) and customize the label name (defaults to `Dolphin Boiler Schedule`) to automatically tag schedule switch entities in Home Assistant.
+> **Experimental:** All native mobile API–based features (schedules and fixed-temperature schedule mode) are experimental because they rely on Dolphin's undocumented mobile app API.
+
+During initial integration setup, you can toggle the **Enable native mobile API (experimental, schedules)** switch (disabled by default), or enable/disable it later under **Settings → Devices & Services → Dolphin Boiler → Configure → Integration settings**. You can also optionally enable **Assign Home Assistant label to schedule switches** (disabled by default) and customize the label name (defaults to `Dolphin Boiler Schedule`) to automatically tag schedule switch entities in Home Assistant.
 
 When enabled, the integration authenticates with Dolphin's native mobile API (`/API/`) using your same account credentials solely for cloud schedule management, while all boiler control and telemetry continue using the standard Home Assistant API (`/HA/V1/`). Each Dolphin device also exposes a **Fixed temperature schedule mode** configuration switch (`switch.<device>_fixed_temperature_schedule_mode`) to toggle between regular schedules and fixed-temperature period schedules.
 
@@ -123,3 +125,7 @@ For automations and scripts (or manual calls via **Developer Tools → Actions**
 - **`dolphin_boiler.delete_fixed_schedule`**: Delete an existing fixed-temperature period schedule.
   - `schedule_id` *(required)*: Identifier of the schedule to delete.
   - `device_name` *(optional)*: Dolphin device identifier (optional when only one device is configured).
+
+### Limitations
+
+- `isTemperatureReduction` and `maxShowers` on fixed-temperature schedules require a paid Dolphin subscription and are not supported. Editing a fixed-temperature schedule from Home Assistant will reset those settings to `0` if they were previously configured in the Dolphin app.

@@ -37,6 +37,7 @@ from custom_components.dolphin_boiler.API.dolphin_native import (
     ENDPOINT_GET_TIMERS,
     ENDPOINT_LOGIN,
     DolphinNative,
+    DolphinNativeAuthError,
 )
 from custom_components.dolphin_boiler.API.models import (
     Device,
@@ -794,8 +795,56 @@ class TestSetupAndUnloadLifecycle:
         "override",
         [
             _native_login_failed(),
+            (401, HTML_ERROR_BODY),
+            (403, HTML_ERROR_BODY),
+        ],
+    )
+    async def test_setup_native_auth_failure_raises_auth_failed_and_reauth(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        override: object,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_native_auth_fail",
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_LOGIN,
+            override,  # type: ignore[arg-type]
+        )
+        shared_session = async_get_clientsession(hass)
+
+        with pytest.raises(ConfigEntryAuthFailed):
+            await async_setup_entry(hass, entry)
+
+        assert not hasattr(entry, "runtime_data")
+        assert not shared_session.closed
+        assert entry.entry_id not in get_outage_tracker(hass)._down_since
+
+        # Through ConfigEntries.async_setup, ConfigEntryAuthFailed sets SETUP_ERROR
+        # and starts a SOURCE_REAUTH flow without re-posting credentials.
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        assert not hasattr(entry, "runtime_data")
+        assert not shared_session.closed
+        assert entry.entry_id not in get_outage_tracker(hass)._down_since
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 2
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+        assert len(list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
+
+    @pytest.mark.parametrize(
+        "override",
+        [
             (500, HTML_ERROR_BODY),
             TimeoutError("native timeout"),
+            (200, json.dumps({"sessionToken": ""})),
         ],
     )
     async def test_setup_native_enabled_login_failure_raises_not_ready(
@@ -821,7 +870,7 @@ class TestSetupAndUnloadLifecycle:
 
         with pytest.raises(
             ConfigEntryNotReady,
-            match="Failed to authenticate with Dolphin native API",
+            match="Failed to connect to Dolphin native API",
         ):
             await async_setup_entry(hass, entry)
 
@@ -1696,6 +1745,113 @@ class TestUpdateCoordinator:
             len(list(init_integration.async_get_active_flows(hass, {SOURCE_REAUTH})))
             == 1
         )
+
+    @pytest.mark.parametrize(
+        "failing_endpoint", [ENDPOINT_GET_SETTINGS, ENDPOINT_GET_TIMERS]
+    )
+    async def test_coordinator_native_relogin_refused_stops_polling_and_starts_reauth(
+        self,
+        hass: HomeAssistant,
+        failing_endpoint: str,
+    ) -> None:
+        second_device = "DOLPHIN_002"
+        cloud = FakeDolphinCloud(
+            devices=[
+                {"deviceName": DEVICE_ID_PRIMARY, "nickname": DEVICE_NICKNAME_PRIMARY},
+                {"deviceName": second_device, "nickname": "Guest Boiler"},
+            ]
+        )
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_native_relogin_refused",
+        )
+        entry.add_to_hass(hass)
+
+        cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (200, json.dumps([_sample_timer_dict("101")])),
+        )
+
+        with patch.object(aiohttp.ClientSession, "request", new=cloud.request_context):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+            coordinator: UpdateCoordinator = entry.runtime_data
+            assert set(coordinator.data.keys()) == {DEVICE_ID_PRIMARY, second_device}
+
+            # Expire native token and refuse the subsequent re-login attempt.
+            cloud.clear_calls()
+            cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+            cloud.set_error(
+                failing_endpoint,
+                (200, json.dumps({"Error": "Session expired"})),
+            )
+
+            with pytest.raises(ConfigEntryAuthFailed):
+                await coordinator._async_update_data()
+
+            # Refusal happened on first device: second device is not polled and
+            # credentials are not re-posted.
+            assert len(cloud.get_calls(ENDPOINT_LOGIN)) == 1
+            polled_devices = [
+                call.data.get("deviceName")
+                for call in cloud.get_calls(failing_endpoint)
+                if call.data is not None
+            ]
+            assert polled_devices == [DEVICE_ID_PRIMARY]
+            if failing_endpoint == ENDPOINT_GET_SETTINGS:
+                assert cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+
+            # Trigger scheduled refresh through HA coordinator -> initiates reauth
+            # without making another login POST.
+            async_fire_time_changed(hass, dt_util.utcnow() + UPDATE_INTERVAL)
+            await hass.async_block_till_done()
+
+            assert coordinator.last_update_success is False
+            assert len(cloud.get_calls(ENDPOINT_LOGIN)) == 1
+            assert len(list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
+
+            await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
+
+    async def test_coordinator_native_auth_error_propagation_unit(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        user = User(TEST_API_KEY)
+        dolphin = MagicMock(spec=Dolphin)
+        dolphin.update = AsyncMock(
+            side_effect=lambda _u: {
+                DEVICE_ID_PRIMARY: Device(make_main_screen_data()),
+                "DOLPHIN_002": Device(make_main_screen_data()),
+            }
+        )
+        native_api = MagicMock(spec=DolphinNative)
+        native_api.get_settings = AsyncMock(
+            side_effect=DolphinNativeAuthError("bad native creds")
+        )
+        native_api.timers = MagicMock(spec=RegularTimerApi)
+        native_api.timers.get_all = AsyncMock()
+
+        coordinator = UpdateCoordinator(
+            hass, mock_config_entry, dolphin, user, native_api=native_api
+        )
+
+        with pytest.raises(ConfigEntryAuthFailed, match="bad native creds"):
+            await coordinator._async_update_data()
+
+        assert native_api.get_settings.await_count == 1
+        native_api.timers.get_all.assert_not_awaited()
 
     async def test_outage_tracker_notification_threshold_and_recovery(
         self,

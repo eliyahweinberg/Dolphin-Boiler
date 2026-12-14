@@ -11,9 +11,14 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .API.dolphin import Dolphin, DolphinError
-from .API.dolphin_native import DolphinNative
+from .API.dolphin_native import DolphinNative, DolphinNativeAuthError
 from .const import (
     ATTR_DEVICE_NAME,
     ATTR_SCHEDULE_ID,
@@ -69,6 +74,10 @@ _ABORT_SCHEDULE_UPDATED = "schedule_updated"
 _ABORT_SCHEDULE_DELETED = "schedule_deleted"
 _ABORT_REAUTH_SUCCESSFUL = "reauth_successful"
 _ABORT_RECONFIGURE_SUCCESSFUL = "reconfigure_successful"
+
+_PASSWORD_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+)
 
 
 def is_native_api_enabled(entry: config_entries.ConfigEntry) -> bool:
@@ -235,10 +244,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             CONF_USERNAME,
                             default=defaults.get(CONF_USERNAME, vol.UNDEFINED),
                         ): str,
-                        vol.Required(
-                            CONF_PASSWORD,
-                            default=defaults.get(CONF_PASSWORD, vol.UNDEFINED),
-                        ): str,
+                        vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
                         vol.Optional(
                             CONF_ENABLE_NATIVE_API,
                             default=bool(
@@ -332,7 +338,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             CONF_USERNAME,
                             default=default_username or vol.UNDEFINED,
                         ): str,
-                        vol.Required(CONF_PASSWORD): str,
+                        vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
                     }
                 ),
             ),
@@ -948,4 +954,8 @@ async def _test_native_credentials(
 ) -> bool:
     """Validate credentials against the Dolphin native mobile API."""
     native = DolphinNative(async_get_clientsession(hass), username, password)
-    return await native.login()
+    try:
+        return await native.login()
+    except DolphinNativeAuthError as err:
+        _LOGGER.warning("Dolphin native login failed: %s", err)
+        return False

@@ -10,7 +10,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .API.dolphin import Device, Dolphin, DolphinAuthError, DolphinError, User
-from .API.dolphin_native import DolphinNative
+from .API.dolphin_native import DolphinNative, DolphinNativeAuthError
 from .API.models import parse_bool_flag
 from .const import (
     CONF_ENABLE_SCHEDULE_LABEL,
@@ -159,6 +159,8 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
 
         try:
             settings = await self.native_api.get_settings(device_name)
+        except DolphinNativeAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
             _LOGGER.warning(
                 "Failed to fetch settings for device %s: %s",
@@ -216,6 +218,8 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 self.native_api,
                 device_name,
             )
+        except DolphinNativeAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
             _LOGGER.warning(
                 "Failed to fetch timers for device %s: %s",
