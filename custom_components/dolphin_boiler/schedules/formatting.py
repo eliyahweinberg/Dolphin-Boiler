@@ -174,8 +174,9 @@ def assemble_schedule_summary(
     temperature_unit: str,
     short_showers: bool,
     fallback: str,
+    label: str = "",
 ) -> str:
-    """Assemble '<time> <showers> <days> · <temp>°' from resolved schedule parts."""
+    """Assemble '<time> <showers> <days> · <temp>° [· <label>]' from schedule parts."""
     days_label = format_schedule_days(days, is_once=is_once)
 
     main_parts: list[str] = []
@@ -193,9 +194,15 @@ def assemble_schedule_summary(
         else ""
     )
 
-    if main_text and temp_text:
-        return f"{main_text}{TITLE_TEMP_SEPARATOR}{temp_text}"
-    return main_text or temp_text or fallback
+    parts: list[str] = []
+    if main_text:
+        parts.append(main_text)
+    if temp_text:
+        parts.append(temp_text)
+    cleaned_label = label.strip() if label else ""
+    if cleaned_label:
+        parts.append(cleaned_label)
+    return TITLE_TEMP_SEPARATOR.join(parts) or fallback
 
 
 def _ordered_day_indices(days: Sequence[str]) -> list[int]:

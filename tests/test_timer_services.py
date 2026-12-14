@@ -34,6 +34,7 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DEVICE_NAME,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
+    ATTR_LABEL,
     ATTR_PREHEAT_FOR_START_TIME,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
@@ -1611,4 +1612,234 @@ async def test_fixed_schedule_preheat_for_start_time_defaults_true_and_allows_fa
         assert edit_calls[0].data["isTargetOnStart"] == "0"
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_schedule_services_optional_label_and_validation(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Optional label sends when non-empty, omits when blank, rejects non-str."""
+    # 1. Regular mode: set_schedule and edit_schedule
+    reg_entry = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_label_reg",
+        fixed_mode=False,
+        timers=[_timer_dict("101")],
+    )
+    try:
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_TIMER, _done_ok())
+
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_SCHEDULE,
+            {
+                ATTR_TIME: "07:30",
+                ATTR_DAYS: ["Sun"],
+                ATTR_QUANTITY: 45,
+                ATTR_LABEL: "  Morning  ",
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_SCHEDULE,
+            {
+                ATTR_TIME: "08:00",
+                ATTR_DAYS: ["Mon"],
+                ATTR_QUANTITY: 50,
+                ATTR_LABEL: "   ",
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "101",
+                ATTR_TIME: "09:00",
+                ATTR_DAYS: ["Tue"],
+                ATTR_QUANTITY: 55,
+                ATTR_LABEL: "  Evening ",
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "101",
+                ATTR_TIME: "09:00",
+                ATTR_DAYS: ["Tue"],
+                ATTR_QUANTITY: 55,
+                ATTR_LABEL: "",
+            },
+            blocking=True,
+        )
+
+        set_calls = fake_dolphin_cloud.get_calls(ENDPOINT_SET_TIMER)
+        assert len(set_calls) == 2
+        assert set_calls[0].data is not None
+        assert set_calls[0].data["label"] == "Morning"
+        assert set_calls[1].data is not None
+        assert "label" not in set_calls[1].data
+
+        edit_calls = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_TIMER)
+        assert len(edit_calls) == 2
+        assert edit_calls[0].data is not None
+        assert edit_calls[0].data["label"] == "Evening"
+        assert edit_calls[1].data is not None
+        assert "label" not in edit_calls[1].data
+
+        for bad_label in (123, True, ["Morning"]):
+            with pytest.raises(ServiceValidationError, match="label must be a string"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_SET_SCHEDULE,
+                    {
+                        ATTR_TIME: "07:30",
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_QUANTITY: 45,
+                        ATTR_LABEL: bad_label,
+                    },
+                    blocking=True,
+                )
+            with pytest.raises(ServiceValidationError, match="label must be a string"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_EDIT_SCHEDULE,
+                    {
+                        ATTR_SCHEDULE_ID: "101",
+                        ATTR_TIME: "07:30",
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_QUANTITY: 45,
+                        ATTR_LABEL: bad_label,
+                    },
+                    blocking=True,
+                )
+
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_SET_TIMER)) == 2
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_TIMER)) == 2
+    finally:
+        await hass.config_entries.async_unload(reg_entry.entry_id)
+        await hass.async_block_till_done()
+
+    # 2. Fixed mode: set_fixed_schedule and edit_fixed_schedule
+    fake_dolphin_cloud.clear_calls()
+    fixed_entry = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_label_fixed",
+        fixed_mode=True,
+        fixed_timers=[_fixed_timer_dict("201")],
+    )
+    try:
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_FIXED_SCHEDULE,
+            {
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_END_TIME: "08:30",
+                ATTR_DAYS: ["Sun"],
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 4,
+                ATTR_LABEL: "  Shower  ",
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_FIXED_SCHEDULE,
+            {
+                ATTR_BEGIN_TIME: "09:00",
+                ATTR_END_TIME: "10:00",
+                ATTR_DAYS: ["Mon"],
+                ATTR_TEMPERATURE: 52,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_LABEL: None,
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "201",
+                ATTR_BEGIN_TIME: "22:00",
+                ATTR_END_TIME: "06:00",
+                ATTR_DAYS: ["Fri"],
+                ATTR_TEMPERATURE: 55,
+                ATTR_TRIGGER_THRESHOLD: 2,
+                ATTR_LABEL: " Night ",
+            },
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "201",
+                ATTR_BEGIN_TIME: "22:00",
+                ATTR_END_TIME: "06:00",
+                ATTR_DAYS: ["Fri"],
+                ATTR_TEMPERATURE: 55,
+                ATTR_TRIGGER_THRESHOLD: 2,
+            },
+            blocking=True,
+        )
+
+        set_fixed_calls = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)
+        assert len(set_fixed_calls) == 2
+        assert set_fixed_calls[0].data is not None
+        assert set_fixed_calls[0].data["label"] == "Shower"
+        assert set_fixed_calls[1].data is not None
+        assert "label" not in set_fixed_calls[1].data
+
+        edit_fixed_calls = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)
+        assert len(edit_fixed_calls) == 2
+        assert edit_fixed_calls[0].data is not None
+        assert edit_fixed_calls[0].data["label"] == "Night"
+        assert edit_fixed_calls[1].data is not None
+        assert "label" not in edit_fixed_calls[1].data
+
+        for bad_label in (123, False, {"a": "b"}):
+            with pytest.raises(ServiceValidationError, match="label must be a string"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_SET_FIXED_SCHEDULE,
+                    {
+                        ATTR_BEGIN_TIME: "07:00",
+                        ATTR_END_TIME: "08:00",
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                        ATTR_LABEL: bad_label,
+                    },
+                    blocking=True,
+                )
+            with pytest.raises(ServiceValidationError, match="label must be a string"):
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_EDIT_FIXED_SCHEDULE,
+                    {
+                        ATTR_SCHEDULE_ID: "201",
+                        ATTR_BEGIN_TIME: "07:00",
+                        ATTR_END_TIME: "08:00",
+                        ATTR_DAYS: ["Sun"],
+                        ATTR_TEMPERATURE: 50,
+                        ATTR_TRIGGER_THRESHOLD: 4,
+                        ATTR_LABEL: bad_label,
+                    },
+                    blocking=True,
+                )
+
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)) == 2
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)) == 2
+    finally:
+        await hass.config_entries.async_unload(fixed_entry.entry_id)
         await hass.async_block_till_done()

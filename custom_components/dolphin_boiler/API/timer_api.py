@@ -26,6 +26,7 @@ PARAM_IS_TEMPERATURE_REDUCTION = "isTemperatureReduction"
 PARAM_MAX_SHOWERS = "maxShowers"
 PARAM_TEMPERATURE = "temperature"
 PARAM_TRIGGER_THRESHOLD = "triggerThreshold"
+PARAM_LABEL = "label"
 
 DEFAULT_APP_VERSION = "3.6"
 API_BOOL_TRUE = "1"
@@ -118,9 +119,10 @@ class BaseTimerApi[TimerT: BaseTimer](ABC):
         device_name: str,
         days: list[str],
         is_once: bool,
+        label: str = "",
     ) -> dict[str, str]:
         """Build common timer payload fields shared by regular and fixed timers."""
-        return {
+        payload = {
             PARAM_DEVICE_NAME: device_name,
             PARAM_EMAIL: self._client.email,
             PARAM_DAY: (
@@ -130,6 +132,10 @@ class BaseTimerApi[TimerT: BaseTimer](ABC):
             ),
             PARAM_IS_ONCE: self._format_api_bool(is_once),
         }
+        cleaned_label = label.strip()
+        if cleaned_label:
+            payload[PARAM_LABEL] = cleaned_label
+        return payload
 
     async def _post_create(self, payload: dict[str, str]) -> bool:
         """Send a timer creation request."""
@@ -165,6 +171,7 @@ class RegularTimerApi(BaseTimerApi[Timer]):
         days: list[str],
         is_once: bool,
         quantity: int,
+        label: str = "",
     ) -> bool:
         """Create a new regular timer for a device."""
         payload = self._build_payload(
@@ -173,6 +180,7 @@ class RegularTimerApi(BaseTimerApi[Timer]):
             days,
             is_once,
             quantity,
+            label,
         )
         return await self._post_create(payload)
 
@@ -184,6 +192,7 @@ class RegularTimerApi(BaseTimerApi[Timer]):
         days: list[str],
         is_once: bool,
         quantity: int,
+        label: str = "",
     ) -> bool:
         """Update an existing regular timer by ID."""
         payload = self._build_payload(
@@ -192,6 +201,7 @@ class RegularTimerApi(BaseTimerApi[Timer]):
             days,
             is_once,
             quantity,
+            label,
         )
         return await self._post_edit(timer_id, payload)
 
@@ -205,12 +215,14 @@ class RegularTimerApi(BaseTimerApi[Timer]):
         days: list[str],
         is_once: bool,
         quantity: int,
+        label: str = "",
     ) -> dict[str, str]:
         return {
             **self._build_common_payload(
                 device_name,
                 days,
                 is_once,
+                label,
             ),
             PARAM_QUANTITY: str(quantity),
             PARAM_TIME: _normalize_time(time),
@@ -238,6 +250,7 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
         temperature: int,
         trigger_threshold: int,
         is_target_on_start: bool,
+        label: str = "",
     ) -> bool:
         """Create a new fixed-temperature timer for a device."""
         payload = self._build_payload(
@@ -249,6 +262,7 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
             temperature,
             trigger_threshold,
             is_target_on_start,
+            label,
         )
         return await self._post_create(payload)
 
@@ -263,6 +277,7 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
         temperature: int,
         trigger_threshold: int,
         is_target_on_start: bool,
+        label: str = "",
     ) -> bool:
         """Update an existing fixed-temperature timer by ID."""
         payload = self._build_payload(
@@ -274,6 +289,7 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
             temperature,
             trigger_threshold,
             is_target_on_start,
+            label,
         )
         return await self._post_edit(timer_id, payload)
 
@@ -290,12 +306,14 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
         temperature: int,
         trigger_threshold: int,
         is_target_on_start: bool,
+        label: str = "",
     ) -> dict[str, str]:
         return {
             **self._build_common_payload(
                 device_name,
                 days,
                 is_once,
+                label,
             ),
             PARAM_APP_VERSION: DEFAULT_APP_VERSION,
             PARAM_BEGIN_TIME: _normalize_hhmm(begin_time),

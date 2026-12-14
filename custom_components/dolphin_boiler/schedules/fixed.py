@@ -26,6 +26,7 @@ from ..const import (
     ATTR_DAYS,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
+    ATTR_LABEL,
     ATTR_PREHEAT_FOR_START_TIME,
     ATTR_TARGET_TIME_ONLY,
     ATTR_TEMPERATURE,
@@ -39,13 +40,16 @@ from ..shower_counter import ShowerPortionTable
 from .base import (
     BaseScheduleHandler,
     build_days_and_once_fields,
+    build_label_field,
     parse_form_days,
+    parse_form_label,
     parse_int_in_range,
     validate_form_days_and_once,
     validate_form_time,
     validate_service_bool,
     validate_service_days_and_once,
     validate_service_int_in_range,
+    validate_service_label,
     validate_service_time,
 )
 from .formatting import (
@@ -72,6 +76,7 @@ class ValidatedFixedTimerInput(NamedTuple):
     temperature: int
     trigger_threshold: int
     preheat_for_start_time: bool
+    label: str = ""
 
 
 @dataclass(slots=True)
@@ -86,6 +91,7 @@ class FixedTimerFormDefaults:
     temperature: Any
     trigger_threshold: Any
     preheat_for_start_time: bool
+    label: str = ""
 
     @classmethod
     def default(cls) -> FixedTimerFormDefaults:
@@ -99,6 +105,7 @@ class FixedTimerFormDefaults:
             temperature=_DEFAULT_FIXED_TEMPERATURE,
             trigger_threshold=MIN_TRIGGER_THRESHOLD,
             preheat_for_start_time=True,
+            label="",
         )
 
     @classmethod
@@ -132,6 +139,7 @@ class FixedTimerFormDefaults:
                 else MIN_TRIGGER_THRESHOLD
             ),
             preheat_for_start_time=timer.is_target_on_start,
+            label=parse_form_label(timer.label),
         )
 
     def with_user_input(
@@ -160,6 +168,7 @@ class FixedTimerFormDefaults:
             preheat_for_start_time=bool(
                 user_input.get(ATTR_PREHEAT_FOR_START_TIME, True)
             ),
+            label=parse_form_label(user_input.get(ATTR_LABEL)),
         )
 
 
@@ -219,6 +228,7 @@ class FixedScheduleHandler(
             temperature_unit=temperature_unit,
             short_showers=short_showers,
             fallback=fallback,
+            label=timer.label,
         )
 
     def default_form_values(self) -> FixedTimerFormDefaults:
@@ -268,6 +278,7 @@ class FixedScheduleHandler(
                 ATTR_PREHEAT_FOR_START_TIME,
                 default=defaults.preheat_for_start_time,
             ): BooleanSelector(),
+            **build_label_field(defaults.label),
         }
 
     def validate_form_input(
@@ -305,6 +316,7 @@ class FixedScheduleHandler(
         if trigger_threshold is None:
             return "invalid_trigger_threshold"
 
+        label = parse_form_label(user_input.get(ATTR_LABEL))
         return ValidatedFixedTimerInput(
             begin_time,
             end_time,
@@ -313,6 +325,7 @@ class FixedScheduleHandler(
             temperature,
             trigger_threshold,
             preheat_for_start_time,
+            label,
         )
 
     def validate_service_input(
@@ -338,6 +351,7 @@ class FixedScheduleHandler(
             min_val=MIN_TRIGGER_THRESHOLD,
             max_val=MAX_TRIGGER_THRESHOLD,
         )
+        label = validate_service_label(data.get(ATTR_LABEL))
         return ValidatedFixedTimerInput(
             begin_time=begin_time,
             end_time=end_time,
@@ -346,6 +360,7 @@ class FixedScheduleHandler(
             temperature=temperature,
             trigger_threshold=trigger_threshold,
             preheat_for_start_time=preheat_for_start_time,
+            label=label,
         )
 
     def get_timer_api(self, native_api: DolphinNative) -> FixedTimerApi:

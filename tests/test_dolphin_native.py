@@ -984,6 +984,110 @@ class TestTimerMutations:
             is False
         )
 
+    async def test_regular_timer_api_optional_label_payload(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_TIMER, _done_ok())
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        assert (
+            await client.timers.set(
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                ["Sun"],
+                False,
+                45,
+                label="  Morning  ",
+            )
+            is True
+        )
+        set_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_TIMER)[-1]
+        assert set_call.data is not None
+        assert set_call.data["label"] == "Morning"
+
+        assert (
+            await client.timers.set(
+                DEVICE_ID_PRIMARY,
+                "08:00",
+                ["Mon"],
+                False,
+                50,
+                label="   ",
+            )
+            is True
+        )
+        set_blank_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_TIMER)[-1]
+        assert set_blank_call.data is not None
+        assert "label" not in set_blank_call.data
+
+        assert (
+            await client.timers.edit(
+                "101",
+                DEVICE_ID_PRIMARY,
+                "09:00",
+                ["Tue"],
+                False,
+                55,
+                label="  Evening ",
+            )
+            is True
+        )
+        edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_TIMER)[-1]
+        assert edit_call.data is not None
+        assert edit_call.data["label"] == "Evening"
+
+        assert (
+            await client.timers.edit(
+                "101",
+                DEVICE_ID_PRIMARY,
+                "09:00",
+                ["Tue"],
+                False,
+                55,
+                label="",
+            )
+            is True
+        )
+        edit_empty_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_TIMER)[-1]
+        assert edit_empty_call.data is not None
+        assert "label" not in edit_empty_call.data
+
+        # DolphinNative wrapper methods forward label properly as well.
+        assert (
+            await client.set_timer(
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                ["Sun"],
+                False,
+                45,
+                label="  NativeSet ",
+            )
+            is True
+        )
+        native_set_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_TIMER)[-1]
+        assert native_set_call.data is not None
+        assert native_set_call.data["label"] == "NativeSet"
+
+        assert (
+            await client.edit_timer(
+                "101",
+                DEVICE_ID_PRIMARY,
+                "09:00",
+                ["Tue"],
+                False,
+                55,
+                label="  NativeEdit ",
+            )
+            is True
+        )
+        native_edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_TIMER)[-1]
+        assert native_edit_call.data is not None
+        assert native_edit_call.data["label"] == "NativeEdit"
+
 
 class TestResponseLifecycle:
     """Verify HTTP response objects are properly closed on 200 and error statuses."""
@@ -1669,3 +1773,124 @@ class TestFixedTemperatureNativeApi:
                 )
                 is False
             )
+
+    async def test_fixed_timer_api_optional_label_payload(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        assert (
+            await client.fixed_timers.set(
+                DEVICE_ID_PRIMARY,
+                "07:00",
+                "08:00",
+                ["Sun"],
+                False,
+                50,
+                4,
+                True,
+                label="  Morning  ",
+            )
+            is True
+        )
+        set_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)[-1]
+        assert set_call.data is not None
+        assert set_call.data["label"] == "Morning"
+
+        assert (
+            await client.fixed_timers.set(
+                DEVICE_ID_PRIMARY,
+                "07:00",
+                "08:00",
+                ["Sun"],
+                False,
+                50,
+                4,
+                True,
+                label="   ",
+            )
+            is True
+        )
+        set_blank_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)[-1]
+        assert set_blank_call.data is not None
+        assert "label" not in set_blank_call.data
+
+        assert (
+            await client.fixed_timers.edit(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                "09:00",
+                ["Mon"],
+                False,
+                52,
+                3,
+                False,
+                label=" Evening ",
+            )
+            is True
+        )
+        edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert edit_call.data is not None
+        assert edit_call.data["label"] == "Evening"
+
+        assert (
+            await client.fixed_timers.edit(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                "09:00",
+                ["Mon"],
+                False,
+                52,
+                3,
+                False,
+            )
+            is True
+        )
+        edit_omitted_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert edit_omitted_call.data is not None
+        assert "label" not in edit_omitted_call.data
+
+        # DolphinNative wrapper methods forward label properly as well.
+        assert (
+            await client.set_fixed_timer(
+                DEVICE_ID_PRIMARY,
+                "07:00",
+                "08:00",
+                ["Sun"],
+                False,
+                50,
+                4,
+                True,
+                label="  NativeFixedSet ",
+            )
+            is True
+        )
+        native_set_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)[-1]
+        assert native_set_call.data is not None
+        assert native_set_call.data["label"] == "NativeFixedSet"
+
+        assert (
+            await client.edit_fixed_timer(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                "09:00",
+                ["Mon"],
+                False,
+                52,
+                3,
+                False,
+                label="  NativeFixedEdit ",
+            )
+            is True
+        )
+        native_edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert native_edit_call.data is not None
+        assert native_edit_call.data["label"] == "NativeFixedEdit"

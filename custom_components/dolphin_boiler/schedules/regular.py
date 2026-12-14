@@ -22,6 +22,7 @@ from ..API.timer_api import RegularTimerApi
 from ..const import (
     ATTR_DAYS,
     ATTR_IS_ONCE,
+    ATTR_LABEL,
     ATTR_QUANTITY,
     ATTR_TIME,
     DROP_SWITCH_COUNT,
@@ -31,12 +32,15 @@ from ..shower_counter import ShowerPortionTable
 from .base import (
     BaseScheduleHandler,
     build_days_and_once_fields,
+    build_label_field,
     parse_form_days,
+    parse_form_label,
     parse_int_in_range,
     validate_form_days_and_once,
     validate_form_time,
     validate_service_days_and_once,
     validate_service_int_in_range,
+    validate_service_label,
     validate_service_time,
 )
 from .formatting import (
@@ -56,6 +60,7 @@ class ValidatedTimerInput(NamedTuple):
     days: list[str]
     is_once: bool
     quantity: int
+    label: str = ""
 
 
 @dataclass(slots=True)
@@ -66,6 +71,7 @@ class TimerFormDefaults:
     days: Any
     is_once: bool
     quantity: Any
+    label: str = ""
 
     @classmethod
     def default(cls) -> TimerFormDefaults:
@@ -75,6 +81,7 @@ class TimerFormDefaults:
             days=[],
             is_once=False,
             quantity=_DEFAULT_TIMER_QUANTITY,
+            label="",
         )
 
     @classmethod
@@ -90,6 +97,7 @@ class TimerFormDefaults:
                 if parsed_quantity is not None
                 else _DEFAULT_TIMER_QUANTITY
             ),
+            label=parse_form_label(timer.label),
         )
 
     def with_user_input(self, user_input: Mapping[str, Any]) -> TimerFormDefaults:
@@ -100,6 +108,7 @@ class TimerFormDefaults:
             days=raw_days if isinstance(raw_days, list) else [],
             is_once=bool(user_input.get(ATTR_IS_ONCE, False)),
             quantity=user_input.get(ATTR_QUANTITY, self.quantity),
+            label=parse_form_label(user_input.get(ATTR_LABEL)),
         )
 
 
@@ -150,6 +159,7 @@ class RegularScheduleHandler(
             temperature_unit=temperature_unit,
             short_showers=short_showers,
             fallback=fallback,
+            label=timer.label,
         )
 
     def default_form_values(self) -> TimerFormDefaults:
@@ -173,6 +183,7 @@ class RegularScheduleHandler(
                     mode=NumberSelectorMode.BOX,
                 )
             ),
+            **build_label_field(defaults.label),
         }
 
     def validate_form_input(
@@ -193,7 +204,8 @@ class RegularScheduleHandler(
         if quantity is None:
             return "invalid_quantity"
 
-        return ValidatedTimerInput(time_str, days, is_once, quantity)
+        label = parse_form_label(user_input.get(ATTR_LABEL))
+        return ValidatedTimerInput(time_str, days, is_once, quantity, label)
 
     def validate_service_input(
         self,
@@ -208,11 +220,13 @@ class RegularScheduleHandler(
             min_val=1,
             max_val=MAX_TEMP,
         )
+        label = validate_service_label(data.get(ATTR_LABEL))
         return ValidatedTimerInput(
             time=time_str,
             days=days,
             is_once=is_once,
             quantity=quantity,
+            label=label,
         )
 
     def get_timer_api(self, native_api: DolphinNative) -> RegularTimerApi:

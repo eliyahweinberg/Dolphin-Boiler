@@ -51,14 +51,16 @@
           "time": "Start time",
           "days": "Days",
           "is_once": "Run once",
-          "quantity": "Quantity"
+          "quantity": "Quantity",
+          "label": "Label"
         },
         "data_description": {
           "device_name": "Select the Dolphin boiler for this schedule.",
           "time": "Scheduled start time (24-hour format).",
           "days": "Days of the week for recurring schedules (required unless Run once is enabled).",
           "is_once": "Run the schedule once instead of repeating weekly.",
-          "quantity": "Shower count (1–6) or target water temperature (37–71°C)."
+          "quantity": "Shower count (1–6) or target water temperature (37–71°C).",
+          "label": "Optional label for this schedule."
         }
       },
       "select_schedule_device": {
@@ -83,7 +85,8 @@
           "is_once": "Run once",
           "temperature": "Temperature",
           "trigger_threshold": "Trigger threshold",
-          "preheat_for_start_time": "Preheat for start time"
+          "preheat_for_start_time": "Preheat for start time",
+          "label": "Label"
         },
         "data_description": {
           "device_name": "Select the Dolphin boiler for this schedule.",
@@ -94,7 +97,8 @@
           "is_once": "Run the schedule once instead of repeating weekly.",
           "temperature": "Target water temperature (20–71°C).",
           "trigger_threshold": "Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target).",
-          "preheat_for_start_time": "Reach target temperature by Begin time instead of starting to heat at Begin time."
+          "preheat_for_start_time": "Reach target temperature by Begin time instead of starting to heat at Begin time.",
+          "label": "Optional label for this schedule."
         }
       },
       "edit_schedule": {
@@ -111,13 +115,15 @@
           "time": "Start time",
           "days": "Days",
           "is_once": "Run once",
-          "quantity": "Quantity"
+          "quantity": "Quantity",
+          "label": "Label"
         },
         "data_description": {
           "time": "Scheduled start time (24-hour format).",
           "days": "Days of the week for recurring schedules (required unless Run once is enabled).",
           "is_once": "Run the schedule once instead of repeating weekly.",
-          "quantity": "Shower count (1–6) or target water temperature (37–71°C)."
+          "quantity": "Shower count (1–6) or target water temperature (37–71°C).",
+          "label": "Optional label for this schedule."
         }
       },
       "edit_fixed_schedule_details": {
@@ -131,7 +137,8 @@
           "is_once": "Run once",
           "temperature": "Temperature",
           "trigger_threshold": "Trigger threshold",
-          "preheat_for_start_time": "Preheat for start time"
+          "preheat_for_start_time": "Preheat for start time",
+          "label": "Label"
         },
         "data_description": {
           "begin_time": "Scheduled start time (24-hour format).",
@@ -141,7 +148,8 @@
           "is_once": "Run the schedule once instead of repeating weekly.",
           "temperature": "Target water temperature (20–71°C).",
           "trigger_threshold": "Reheat drop threshold in °C (0 = 1 shower reduction; 1–20 = degree drop below target).",
-          "preheat_for_start_time": "Reach target temperature by Begin time instead of starting to heat at Begin time."
+          "preheat_for_start_time": "Reach target temperature by Begin time instead of starting to heat at Begin time.",
+          "label": "Optional label for this schedule."
         }
       },
       "delete_schedule": {
@@ -199,6 +207,10 @@
         "quantity": {
           "name": "Quantity",
           "description": "Shower count (1–6) or target water temperature (37–71°C)."
+        },
+        "label": {
+          "name": "Label",
+          "description": "Optional label for this schedule."
         }
       }
     },
@@ -229,6 +241,10 @@
         "quantity": {
           "name": "Quantity",
           "description": "Shower count (1–6) or target water temperature (37–71°C)."
+        },
+        "label": {
+          "name": "Label",
+          "description": "Optional label for this schedule."
         }
       }
     },
@@ -285,6 +301,10 @@
         "preheat_for_start_time": {
           "name": "Preheat for start time",
           "description": "Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true)."
+        },
+        "label": {
+          "name": "Label",
+          "description": "Optional label for this schedule."
         }
       }
     },
@@ -331,6 +351,10 @@
         "preheat_for_start_time": {
           "name": "Preheat for start time",
           "description": "Reach target temperature by begin_time instead of starting to heat at begin_time (forced true when target_time_only is true)."
+        },
+        "label": {
+          "name": "Label",
+          "description": "Optional label for this schedule."
         }
       }
     },

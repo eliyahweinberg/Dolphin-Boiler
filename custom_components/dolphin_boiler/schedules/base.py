@@ -16,6 +16,9 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from ..API.dolphin import Device
@@ -26,6 +29,7 @@ from ..const import (
     ATTR_DAYS,
     ATTR_DEVICE_NAME,
     ATTR_IS_ONCE,
+    ATTR_LABEL,
     ATTR_SCHEDULE_ID,
     VALID_TIMER_DAYS,
 )
@@ -88,7 +92,7 @@ class BaseScheduleHandler[
         short_showers: bool = False,
         fallback: str = "",
     ) -> str:
-        """Format a schedule summary as '<time> <showers> <days> · <temp>°'."""
+        """Format summary as '<time> <showers> <days> · <temp>° [· <label>]'."""
 
     def format_label(
         self,
@@ -338,6 +342,20 @@ def build_days_and_once_fields(days: Any, is_once: bool) -> dict[Any, Any]:
     }
 
 
+def build_label_field(label: str) -> dict[Any, Any]:
+    """Return optional schedule label voluptuous schema field."""
+    return {
+        vol.Optional(ATTR_LABEL, default=label): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.TEXT)
+        ),
+    }
+
+
+def parse_form_label(raw_label: Any) -> str:
+    """Normalize an optional schedule label from form input."""
+    return raw_label.strip() if isinstance(raw_label, str) else ""
+
+
 def parse_form_days(raw_days: Any) -> list[str]:
     """Normalize and deduplicate valid timer weekday names from form input."""
     days: list[str] = []
@@ -420,6 +438,15 @@ def validate_service_bool(
     if not isinstance(value, bool):
         raise ServiceValidationError(f"{field_name} must be a boolean")
     return value
+
+
+def validate_service_label(raw_label: Any) -> str:
+    """Validate an optional schedule label for service calls."""
+    if raw_label is None:
+        return ""
+    if not isinstance(raw_label, str):
+        raise ServiceValidationError("label must be a string")
+    return raw_label.strip()
 
 
 def validate_service_int_in_range(

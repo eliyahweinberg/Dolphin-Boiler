@@ -6,7 +6,7 @@ from typing import Any
 
 from homeassistant.components.switch import ENTITY_ID_FORMAT, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import async_generate_entity_id
@@ -187,6 +187,7 @@ class DropSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
 class ShabbatSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
     _attr_name = "Sabbath mode"
     _attr_icon = "mdi:star-david"
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(
         self,
@@ -249,6 +250,7 @@ class ShabbatSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
 class FixedTemperature(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
     _attr_name = "Fixed temperature"
     _attr_icon = "mdi:home-thermometer-outline"
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(
         self,

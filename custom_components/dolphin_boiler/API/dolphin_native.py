@@ -178,6 +178,7 @@ class DolphinNative:
         days: list[str],
         is_once: bool,
         quantity: int,
+        label: str = "",
     ) -> bool:
         """Create a new timer for a device."""
         return await self.timers.set(
@@ -186,6 +187,7 @@ class DolphinNative:
             days,
             is_once,
             quantity,
+            label,
         )
 
     async def edit_timer(
@@ -196,6 +198,7 @@ class DolphinNative:
         days: list[str],
         is_once: bool,
         quantity: int,
+        label: str = "",
     ) -> bool:
         """Update an existing timer by ID."""
         return await self.timers.edit(
@@ -205,6 +208,7 @@ class DolphinNative:
             days,
             is_once,
             quantity,
+            label,
         )
 
     async def get_fixed_timers(
@@ -224,6 +228,7 @@ class DolphinNative:
         temperature: int,
         trigger_threshold: int,
         is_target_on_start: bool,
+        label: str = "",
     ) -> bool:
         """Create a new fixed-temperature timer for a device."""
         return await self.fixed_timers.set(
@@ -235,6 +240,7 @@ class DolphinNative:
             temperature,
             trigger_threshold,
             is_target_on_start,
+            label,
         )
 
     async def edit_fixed_timer(
@@ -248,6 +254,7 @@ class DolphinNative:
         temperature: int,
         trigger_threshold: int,
         is_target_on_start: bool,
+        label: str = "",
     ) -> bool:
         """Update an existing fixed-temperature timer by ID."""
         return await self.fixed_timers.edit(
@@ -260,6 +267,7 @@ class DolphinNative:
             temperature,
             trigger_threshold,
             is_target_on_start,
+            label,
         )
 
     async def enable_fixed_timer(self, timer_id: str) -> bool:

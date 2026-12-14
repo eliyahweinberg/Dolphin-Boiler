@@ -40,6 +40,7 @@ from custom_components.dolphin_boiler.const import (
     ATTR_DEVICE_NAME,
     ATTR_END_TIME,
     ATTR_IS_ONCE,
+    ATTR_LABEL,
     ATTR_PREHEAT_FOR_START_TIME,
     ATTR_QUANTITY,
     ATTR_SCHEDULE_ID,
@@ -837,6 +838,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_DAYS: [],
             ATTR_IS_ONCE: False,
             ATTR_QUANTITY: 55,
+            ATTR_LABEL: "",
         }
 
         result = await hass.config_entries.options.async_configure(
@@ -852,7 +854,7 @@ class TestOptionsFlowMenuAndTimers:
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
         native_api.timers.set.assert_awaited_once_with(
-            "DEV_001", "06:30:00", ["Sun", "Tue"], False, 60
+            "DEV_001", "06:30:00", ["Sun", "Tue"], False, 60, ""
         )
         coordinator.async_refresh.assert_awaited_once()
 
@@ -892,7 +894,7 @@ class TestOptionsFlowMenuAndTimers:
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
         native_api.timers.set.assert_awaited_once_with(
-            "DEV_002", "20:15:00", [], True, 2
+            "DEV_002", "20:15:00", [], True, 2, ""
         )
         coordinator.async_refresh.assert_awaited_once()
 
@@ -985,6 +987,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_DAYS: ["Mon", "Wed"],
             ATTR_IS_ONCE: False,
             ATTR_QUANTITY: 50.0,
+            ATTR_LABEL: "",
         }
         coordinator.async_refresh.assert_not_awaited()
 
@@ -1047,10 +1050,11 @@ class TestOptionsFlowMenuAndTimers:
         assert "07:30" in options[0]["label"]
         assert "Sun, Fri" in options[0]["label"]
         assert "58°" in options[0]["label"]
-        assert "Morning" not in options[0]["label"]
+        assert " · Morning" in options[0]["label"]
         assert "Guest Boiler (DD:EE:FF):" in options[1]["label"]
         assert "Once" in options[1]["label"]
         assert "2 Showers" in options[1]["label"]
+        assert not options[1]["label"].endswith(" · ")
 
         details_form = await hass.config_entries.options.async_configure(
             select_form["flow_id"],
@@ -1066,6 +1070,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_DAYS: ["Sun", "Fri"],
             ATTR_IS_ONCE: False,
             ATTR_QUANTITY: 58,
+            ATTR_LABEL: "Morning",
         }
 
         # Validation error on edit_schedule_details
@@ -1103,6 +1108,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_DAYS: ["Mon"],
             ATTR_IS_ONCE: False,
             ATTR_QUANTITY: 62.0,
+            ATTR_LABEL: "Morning",
         }
 
         # Retry succeeds
@@ -1120,7 +1126,7 @@ class TestOptionsFlowMenuAndTimers:
         assert updated["type"] is FlowResultType.ABORT
         assert updated["reason"] == "schedule_updated"
         native_api.timers.edit.assert_awaited_with(
-            "t1", "AA:BB:CC", "09:15:00", ["Mon"], False, 62
+            "t1", "AA:BB:CC", "09:15:00", ["Mon"], False, 62, "Morning"
         )
         coordinator.async_refresh.assert_awaited_once()
 
@@ -1431,6 +1437,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_TEMPERATURE: 50,
             ATTR_TRIGGER_THRESHOLD: 0,
             ATTR_PREHEAT_FOR_START_TIME: True,
+            ATTR_LABEL: "",
         }
 
         result = await hass.config_entries.options.async_configure(
@@ -1448,7 +1455,7 @@ class TestOptionsFlowMenuAndTimers:
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
         native_api.fixed_timers.set.assert_awaited_once_with(
-            "DEV_001", "23:59:00", "00:00", [], True, 55, 4, True
+            "DEV_001", "23:59:00", "00:00", [], True, 55, 4, True, ""
         )
         coordinator.async_refresh.assert_awaited_once()
 
@@ -1475,7 +1482,7 @@ class TestOptionsFlowMenuAndTimers:
         assert result_2["type"] is FlowResultType.ABORT
         assert result_2["reason"] == "schedule_added"
         native_api.fixed_timers.set.assert_awaited_once_with(
-            "DEV_001", "22:00:00", "06:00:00", ["Sun", "Thu"], False, 48, 2, False
+            "DEV_001", "22:00:00", "06:00:00", ["Sun", "Thu"], False, 48, 2, False, ""
         )
 
     async def test_add_fixed_schedule_multi_device_all_fixed_shows_device_selector(
@@ -1519,7 +1526,7 @@ class TestOptionsFlowMenuAndTimers:
         assert result["type"] is FlowResultType.ABORT
         assert result["reason"] == "schedule_added"
         native_api.fixed_timers.set.assert_awaited_once_with(
-            "DEV_002", "07:00:00", "09:00:00", ["Mon"], False, 52, 5, True
+            "DEV_002", "07:00:00", "09:00:00", ["Mon"], False, 52, 5, True, ""
         )
         coordinator.async_refresh.assert_awaited_once()
 
@@ -1568,7 +1575,7 @@ class TestOptionsFlowMenuAndTimers:
         assert reg_done["type"] is FlowResultType.ABORT
         assert reg_done["reason"] == "schedule_added"
         native_api.timers.set.assert_awaited_once_with(
-            "DEV_REG", "07:00:00", ["Sun"], False, 45
+            "DEV_REG", "07:00:00", ["Sun"], False, 45, ""
         )
 
         # 2. Mixed mode selecting DEV_FIX -> add_fixed_schedule without device selector
@@ -1677,8 +1684,8 @@ class TestOptionsFlowMenuAndTimers:
         assert select_schema is not None
         options = _timer_select_options(select_schema)
         assert [opt["label"] for opt in options] == [
-            "07:00 Sun, Mon · 50°",
-            "22:00-06:00 Once · 58°",
+            "07:00 Sun, Mon · 50° · TargetOnly",
+            "22:00-06:00 Once · 58° · Overnight",
         ]
 
         details_1 = await hass.config_entries.options.async_configure(
@@ -1698,6 +1705,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_TEMPERATURE: 50,
             ATTR_TRIGGER_THRESHOLD: 0,
             ATTR_PREHEAT_FOR_START_TIME: True,
+            ATTR_LABEL: "TargetOnly",
         }
 
         # Validation error matrix via async_configure (schema-valid inputs)
@@ -1857,7 +1865,16 @@ class TestOptionsFlowMenuAndTimers:
         assert updated["type"] is FlowResultType.ABORT
         assert updated["reason"] == "schedule_updated"
         native_api.fixed_timers.edit.assert_awaited_with(
-            "f1", "DEV_001", "08:00:00", "09:30:00", ["Tue"], False, 54, 3, False
+            "f1",
+            "DEV_001",
+            "08:00:00",
+            "09:30:00",
+            ["Tue"],
+            False,
+            54,
+            3,
+            False,
+            "TargetOnly",
         )
 
         # 2. Range timer pre-fills end_time and aborts if timer disappears mid-flow
@@ -1882,6 +1899,7 @@ class TestOptionsFlowMenuAndTimers:
             ATTR_TEMPERATURE: 58,
             ATTR_TRIGGER_THRESHOLD: 6,
             ATTR_PREHEAT_FOR_START_TIME: False,
+            ATTR_LABEL: "Overnight",
         }
 
         coordinator.data["DEV_001"].fixed_timers.clear()
@@ -2106,6 +2124,294 @@ class TestOptionsFlowMenuAndTimers:
         assert defaults[ATTR_TARGET_TIME_ONLY] is False
         assert defaults[ATTR_END_TIME] == "07:01:00"
         assert defaults[ATTR_PREHEAT_FOR_START_TIME] is False
+
+    async def test_add_and_edit_regular_schedule_with_label(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Regular add/edit options flow handles label submission and clearing."""
+        existing = Timer(
+            id="t1",
+            is_active=True,
+            time="07:00:00",
+            days=["Sun"],
+            quantity=50,
+            label="Morning",
+        )
+        entry, _, native_api = _setup_loaded_entry(
+            hass,
+            devices={"DEV_001": ("Main Boiler", {"t1": existing})},
+        )
+        assert native_api is not None
+
+        # Add with whitespace-padded label
+        menu_add = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_add["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        add_res = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_TIME: "06:30:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 55,
+                ATTR_LABEL: "  Weekday  ",
+            },
+        )
+        assert add_res["type"] is FlowResultType.ABORT
+        assert add_res["reason"] == "schedule_added"
+        native_api.timers.set.assert_awaited_once_with(
+            "DEV_001", "06:30:00", ["Sun"], False, 55, "Weekday"
+        )
+
+        # Edit pre-populates label and updates it
+        menu_edit = await hass.config_entries.options.async_init(entry.entry_id)
+        select_edit = await hass.config_entries.options.async_configure(
+            menu_edit["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        options = _timer_select_options(select_edit["data_schema"])
+        assert options[0]["label"] == "07:00 Sun · 50° · Morning"
+
+        details = await hass.config_entries.options.async_configure(
+            select_edit["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
+        )
+        assert _schema_defaults(details["data_schema"])[ATTR_LABEL] == "Morning"
+
+        # Validation error preserves modified label and cleared label on form.
+        err_modified = await hass.config_entries.options.async_configure(
+            details["flow_id"],
+            user_input={
+                ATTR_TIME: "07:00:00",
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 50,
+                ATTR_LABEL: "  Updated  ",
+            },
+        )
+        assert err_modified["type"] is FlowResultType.FORM
+        assert err_modified["errors"] == {"base": "days_required"}
+        assert _schema_defaults(err_modified["data_schema"])[ATTR_LABEL] == "Updated"
+
+        err_cleared = await hass.config_entries.options.async_configure(
+            err_modified["flow_id"],
+            user_input={
+                ATTR_TIME: "07:00:00",
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 50,
+                ATTR_LABEL: "",
+            },
+        )
+        assert err_cleared["type"] is FlowResultType.FORM
+        assert err_cleared["errors"] == {"base": "days_required"}
+        assert _schema_defaults(err_cleared["data_schema"])[ATTR_LABEL] == ""
+
+        edit_res = await hass.config_entries.options.async_configure(
+            err_cleared["flow_id"],
+            user_input={
+                ATTR_TIME: "07:00:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 50,
+                ATTR_LABEL: "  Evening  ",
+            },
+        )
+        assert edit_res["type"] is FlowResultType.ABORT
+        assert edit_res["reason"] == "schedule_updated"
+        native_api.timers.edit.assert_awaited_once_with(
+            "t1", "DEV_001", "07:00:00", ["Sun"], False, 50, "Evening"
+        )
+
+        # Clear label with empty string
+        native_api.timers.edit.reset_mock()
+        menu_clear = await hass.config_entries.options.async_init(entry.entry_id)
+        select_clear = await hass.config_entries.options.async_configure(
+            menu_clear["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        details_clear = await hass.config_entries.options.async_configure(
+            select_clear["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
+        )
+        clear_res = await hass.config_entries.options.async_configure(
+            details_clear["flow_id"],
+            user_input={
+                ATTR_TIME: "07:00:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 50,
+                ATTR_LABEL: "",
+            },
+        )
+        assert clear_res["type"] is FlowResultType.ABORT
+        assert clear_res["reason"] == "schedule_updated"
+        native_api.timers.edit.assert_awaited_once_with(
+            "t1", "DEV_001", "07:00:00", ["Sun"], False, 50, ""
+        )
+
+    async def test_add_and_edit_fixed_schedule_with_label(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Fixed add/edit options flow handles label submission and clearing."""
+        existing = FixedTemperatureTimer(
+            id="f1",
+            is_active=True,
+            begin_time="07:00:00",
+            end_time="09:00:00",
+            days=["Sun"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=3,
+            temperature=50,
+            label="Morning",
+        )
+        entry, _, native_api = _setup_loaded_entry(
+            hass,
+            fixed_modes={"DEV_001"},
+            fixed_timers={"DEV_001": {"f1": existing}},
+        )
+        assert native_api is not None
+
+        # Add with whitespace-padded label
+        menu_add = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            menu_add["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        add_res = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "08:00:00",
+                ATTR_END_TIME: "10:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Mon"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 52,
+                ATTR_TRIGGER_THRESHOLD: 4,
+                ATTR_PREHEAT_FOR_START_TIME: True,
+                ATTR_LABEL: "  Night  ",
+            },
+        )
+        assert add_res["type"] is FlowResultType.ABORT
+        assert add_res["reason"] == "schedule_added"
+        native_api.fixed_timers.set.assert_awaited_once_with(
+            "DEV_001", "08:00:00", "10:00:00", ["Mon"], False, 52, 4, True, "Night"
+        )
+
+        # Edit pre-populates label and updates it
+        menu_edit = await hass.config_entries.options.async_init(entry.entry_id)
+        select_edit = await hass.config_entries.options.async_configure(
+            menu_edit["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        options = _timer_select_options(select_edit["data_schema"])
+        assert options[0]["label"] == "07:00-09:00 Sun · 50° · Morning"
+
+        details = await hass.config_entries.options.async_configure(
+            select_edit["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
+        )
+        assert _schema_defaults(details["data_schema"])[ATTR_LABEL] == "Morning"
+
+        # Validation error preserves modified label and cleared label on form.
+        err_modified = await hass.config_entries.options.async_configure(
+            details["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "07:00:00",
+                ATTR_END_TIME: "09:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_PREHEAT_FOR_START_TIME: True,
+                ATTR_LABEL: "  Updated  ",
+            },
+        )
+        assert err_modified["type"] is FlowResultType.FORM
+        assert err_modified["errors"] == {"base": "days_required"}
+        assert _schema_defaults(err_modified["data_schema"])[ATTR_LABEL] == "Updated"
+
+        err_cleared = await hass.config_entries.options.async_configure(
+            err_modified["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "07:00:00",
+                ATTR_END_TIME: "09:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_PREHEAT_FOR_START_TIME: True,
+                ATTR_LABEL: "",
+            },
+        )
+        assert err_cleared["type"] is FlowResultType.FORM
+        assert err_cleared["errors"] == {"base": "days_required"}
+        assert _schema_defaults(err_cleared["data_schema"])[ATTR_LABEL] == ""
+
+        edit_res = await hass.config_entries.options.async_configure(
+            err_cleared["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "07:00:00",
+                ATTR_END_TIME: "09:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_PREHEAT_FOR_START_TIME: True,
+                ATTR_LABEL: "  Weekend  ",
+            },
+        )
+        assert edit_res["type"] is FlowResultType.ABORT
+        assert edit_res["reason"] == "schedule_updated"
+        native_api.fixed_timers.edit.assert_awaited_once_with(
+            "f1",
+            "DEV_001",
+            "07:00:00",
+            "09:00:00",
+            ["Sun"],
+            False,
+            50,
+            3,
+            True,
+            "Weekend",
+        )
+
+        # Clear label with empty string
+        native_api.fixed_timers.edit.reset_mock()
+        menu_clear = await hass.config_entries.options.async_init(entry.entry_id)
+        select_clear = await hass.config_entries.options.async_configure(
+            menu_clear["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        details_clear = await hass.config_entries.options.async_configure(
+            select_clear["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
+        )
+        clear_res = await hass.config_entries.options.async_configure(
+            details_clear["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "07:00:00",
+                ATTR_END_TIME: "09:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 3,
+                ATTR_PREHEAT_FOR_START_TIME: True,
+                ATTR_LABEL: "",
+            },
+        )
+        assert clear_res["type"] is FlowResultType.ABORT
+        assert clear_res["reason"] == "schedule_updated"
+        native_api.fixed_timers.edit.assert_awaited_once_with(
+            "f1", "DEV_001", "07:00:00", "09:00:00", ["Sun"], False, 50, 3, True, ""
+        )
 
 
 def test_timer_form_fixed_helpers() -> None:

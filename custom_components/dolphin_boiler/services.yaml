@@ -53,6 +53,13 @@ set_schedule:
           max: 71
           step: 1
           mode: box
+    label:
+      name: Label
+      description: Optional label for this schedule.
+      required: false
+      example: "Morning"
+      selector:
+        text:
 
 edit_schedule:
   name: Edit schedule
@@ -116,6 +123,13 @@ edit_schedule:
           max: 71
           step: 1
           mode: box
+    label:
+      name: Label
+      description: Optional label for this schedule.
+      required: false
+      example: "Morning"
+      selector:
+        text:
 
 delete_schedule:
   name: Delete schedule
@@ -223,6 +237,13 @@ set_fixed_schedule:
       default: true
       selector:
         boolean:
+    label:
+      name: Label
+      description: Optional label for this schedule.
+      required: false
+      example: "Morning"
+      selector:
+        text:
 
 edit_fixed_schedule:
   name: Edit fixed-temperature schedule
@@ -318,6 +339,13 @@ edit_fixed_schedule:
       default: true
       selector:
         boolean:
+    label:
+      name: Label
+      description: Optional label for this schedule.
+      required: false
+      example: "Morning"
+      selector:
+        text:
 
 delete_fixed_schedule:
   name: Delete fixed-temperature schedule

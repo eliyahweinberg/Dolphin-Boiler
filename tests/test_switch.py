@@ -23,6 +23,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -58,6 +59,8 @@ from custom_components.dolphin_boiler.const import (
     FIXED_SCHEDULE_UNIQUE_ID_MARKER,
     FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
     LEGACY_TIMER_UNIQUE_ID_MARKER,
+    SCHEDULE_LABEL_ICON,
+    SCHEDULE_LABEL_NAME,
     SCHEDULE_UNIQUE_ID_MARKER,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
@@ -111,11 +114,18 @@ async def test_switch_registration_unique_ids_and_device_name(
         },
     }
 
+    expected_categories = {
+        SHABBAT_ENTITY_ID: EntityCategory.CONFIG,
+        FIXED_TEMP_ENTITY_ID: EntityCategory.CONFIG,
+        **{drop_entity_id(i): None for i in range(1, 7)},
+    }
+
     for entity_id, unique_id in expected_unique_ids.items():
         entry = ent_reg.async_get(entity_id)
         assert entry is not None, f"Missing entity {entity_id}"
         assert entry.domain == SWITCH_DOMAIN
         assert entry.unique_id == unique_id
+        assert entry.entity_category is expected_categories[entity_id]
         assert entry.device_id is not None
         device = dev_reg.async_get(entry.device_id)
         assert device is not None
@@ -576,13 +586,14 @@ async def test_timer_switch_registration_attributes_and_toggling(
         assert "Timer" not in state1.attributes["friendly_name"]
         assert "Timer" not in state2.attributes["friendly_name"]
         assert state1.attributes["friendly_name"] in {
-            "07:30 2.2shw Sun, Tue · 45°",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 2.2shw Sun, Tue · 45°",
+            "07:30 2.2shw Sun, Tue · 45° · Morning",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 2.2shw Sun, Tue · 45° · Morning",
         }
         assert state2.attributes["friendly_name"] in {
             "19:45 4.7shw Once · 60°",
             f"{DEVICE_NICKNAME_PRIMARY} 19:45 4.7shw Once · 60°",
         }
+        assert not state2.attributes["friendly_name"].endswith(" · ")
         assert state1.attributes[ATTR_SCHEDULE_ID] == "101"
         assert state1.attributes[ATTR_TIME] == "07:30:00"
         assert state1.attributes[ATTR_DAYS] == ["Sun", "Tue"]
@@ -818,13 +829,13 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
         expected_names = {
-            "101": "07:30 3.8shw Sun-Thu · 55°",
-            "102": "07:30 1shw Fri, Sat · 38°",
-            "103": "07:30 3shw Daily · 50°",
-            "104": "07:30 1shw Sun, Tue, Thu · 38°",
-            "105": "07:30 3shw Sun-Thu, Sat · 50°",
-            "106": "07:30 1.3shw Once · 40°",
-            "107": "3.8shw Once · 55°",
+            "101": "07:30 3.8shw Sun-Thu · 55° · Morning",
+            "102": "07:30 1shw Fri, Sat · 38° · Single",
+            "103": "07:30 3shw Daily · 50° · Daily3",
+            "104": "07:30 1shw Sun, Tue, Thu · 38° · Preset1",
+            "105": "07:30 3shw Sun-Thu, Sat · 50° · Preset3",
+            "106": "07:30 1.3shw Once · 40° · Fractional",
+            "107": "3.8shw Once · 55° · NoTime",
         }
         for timer_id, expected_name in expected_names.items():
             state = hass.states.get(_timer_entity_id(timer_id))
@@ -858,12 +869,12 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         assert state_105 is not None
         assert state_106 is not None
         assert state_105.attributes["friendly_name"] in {
-            "07:30 2.7shw Sun-Thu, Sat · 50°",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 2.7shw Sun-Thu, Sat · 50°",
+            "07:30 2.7shw Sun-Thu, Sat · 50° · Preset3",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 2.7shw Sun-Thu, Sat · 50° · Preset3",
         }
         assert state_106.attributes["friendly_name"] in {
-            "07:30 1shw Once · 40°",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 1shw Once · 40°",
+            "07:30 1shw Once · 40° · Fractional",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 1shw Once · 40° · Fractional",
         }
 
         # Temporary fallback to degrees when showerTemperature table is unavailable.
@@ -878,16 +889,16 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         assert state_102 is not None
         assert state_103 is not None
         assert state_101.attributes["friendly_name"] in {
-            "07:30 Sun-Thu · 55°",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 Sun-Thu · 55°",
+            "07:30 Sun-Thu · 55° · Morning",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 Sun-Thu · 55° · Morning",
         }
         assert state_102.attributes["friendly_name"] in {
-            "07:30 1shw Fri, Sat",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 1shw Fri, Sat",
+            "07:30 1shw Fri, Sat · Single",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 1shw Fri, Sat · Single",
         }
         assert state_103.attributes["friendly_name"] in {
-            "07:30 3shw Daily",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 3shw Daily",
+            "07:30 3shw Daily · Daily3",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 3shw Daily · Daily3",
         }
 
         # Fahrenheit unit system converts degree fallback to Fahrenheit with °.
@@ -899,8 +910,8 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         assert state_101_f is not None
         # 55°C == 131°F
         assert state_101_f.attributes["friendly_name"] in {
-            "07:30 Sun-Thu · 131°",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:30 Sun-Thu · 131°",
+            "07:30 Sun-Thu · 131° · Morning",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:30 Sun-Thu · 131° · Morning",
         }
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
@@ -933,25 +944,25 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
 
         # Empty time and missing quantity with empty days (is_once=True) shows Once.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
-            id="999", is_active=True, time="", days=[], quantity=None, label="Ignored"
+            id="999", is_active=True, time="", days=[], quantity=None, label=""
         )
         assert timer_switch.name == "Once"
         assert timer_switch.available is True
         assert timer_switch.is_on is True
 
-        # Whitespace-only time, invalid days (not once), and missing quantity
-        # fall back to timer_id.
+        # Whitespace-only time, invalid days (not once), missing quantity, and blank
+        # label fall back to timer_id.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999",
             is_active=True,
             time="   ",
             days=["Invalid"],
             quantity=None,
-            label="Ignored",
+            label="   ",
         )
         assert timer_switch.name == "999"
 
-        # Missing quantity with valid time formats time and Once.
+        # Missing quantity with valid time formats time, Once, and label.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999",
             is_active=True,
@@ -960,27 +971,27 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
             quantity=None,
             label="Morning",
         )
-        assert timer_switch.name == "07:30 Once"
+        assert timer_switch.name == "07:30 Once · Morning"
 
-        # Missing time with quantity formats target and Once.
+        # Missing time with quantity formats target, Once, and label.
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="", days=[], quantity=30, label="Timer"
         )
-        assert timer_switch.name == "0shw Once · 30°"
+        assert timer_switch.name == "0shw Once · 30° · Timer"
 
-        # 1-digit hour formats cleanly alongside target and Once.
+        # 1-digit hour formats cleanly alongside target and Once (blank label omitted).
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7:30:00", days=[], quantity=30, label=""
         )
         assert timer_switch.name == "07:30 0shw Once · 30°"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
-            id="999", is_active=True, time="7:30", days=[], quantity=30, label=""
+            id="999", is_active=True, time="7:30", days=[], quantity=30, label="   "
         )
         assert timer_switch.name == "07:30 0shw Once · 30°"
         coordinator.data[DEVICE_ID_PRIMARY].timers["999"] = Timer(
             id="999", is_active=True, time="7", days=[], quantity=2, label="Timer"
         )
-        assert timer_switch.name == "7 2shw Once · 44°"
+        assert timer_switch.name == "7 2shw Once · 44° · Timer"
 
         # Native API disabled -> unavailable and turn_on/off return early.
         coordinator.native_api = None
@@ -1369,7 +1380,7 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
             is_target_on_start="1",
             trigger_threshold="4",
             temperature="50",
-            label="RangeDaily",
+            label="Morning",
         ),
         _fixed_timer_payload(
             "202",
@@ -1412,14 +1423,15 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
         assert s2.state == STATE_OFF
         assert s1.attributes["icon"] == "mdi:timer-outline"
         assert s1.attributes["friendly_name"] in {
-            "07:00-07:26 3shw Daily · 50°",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:00-07:26 3shw Daily · 50°",
+            "07:00-07:26 3shw Daily · 50° · Morning",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:00-07:26 3shw Daily · 50° · Morning",
         }
         # 23:59 -> 00:00 is a 1-min window, and isOnce="1" overrides 7-day list!
         assert s2.attributes["friendly_name"] in {
             "23:59 3shw Once · 50°",
             f"{DEVICE_NICKNAME_PRIMARY} 23:59 3shw Once · 50°",
         }
+        assert not s2.attributes["friendly_name"].endswith(" · ")
         assert s1.attributes[ATTR_SCHEDULE_ID] == "201"
         assert s1.attributes[ATTR_BEGIN_TIME] == "07:00"
         assert s1.attributes[ATTR_END_TIME] == "07:26"
@@ -1436,7 +1448,7 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
         assert s1.attributes[ATTR_TEMPERATURE] == 50
         assert s1.attributes[ATTR_TRIGGER_THRESHOLD] == 4
         assert s1.attributes[ATTR_PREHEAT_FOR_START_TIME] is True
-        assert s1.attributes[ATTR_LABEL] == "RangeDaily"
+        assert s1.attributes[ATTR_LABEL] == "Morning"
 
         # Fahrenheit unit conversion
         hass.config.units = US_CUSTOMARY_SYSTEM
@@ -1446,8 +1458,8 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
         assert s1_f is not None
         # 50°C == 122°F
         assert s1_f.attributes["friendly_name"] in {
-            "07:00-07:26 3shw Daily · 122°",
-            f"{DEVICE_NICKNAME_PRIMARY} 07:00-07:26 3shw Daily · 122°",
+            "07:00-07:26 3shw Daily · 122° · Morning",
+            f"{DEVICE_NICKNAME_PRIMARY} 07:00-07:26 3shw Daily · 122° · Morning",
         }
 
         # Failed disableFixedTemperatureTimer raises HomeAssistantError
@@ -1642,6 +1654,149 @@ async def test_fixed_and_regular_entity_registry_pruning_on_startup_and_mode_swi
         assert hass.states.get(_timer_entity_id("101")) is None
         assert ent_reg.async_get(_fixed_timer_entity_id("201")) is not None
         assert hass.states.get(_fixed_timer_entity_id("201")) is not None
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_schedule_label_assigned_to_regular_and_dynamic_timers_only(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Regular/dynamic TimerSwitch gets schedule label; other switches do not."""
+    entry = await _setup_native_entry(
+        hass,
+        fake_dolphin_cloud,
+        [_timer_payload("101")],
+        settings={"isFixedTemperatureEnabled": "0"},
+    )
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        ent_reg = er.async_get(hass)
+        label_reg = lr.async_get(hass)
+
+        label_entry = label_reg.async_get_label_by_name(SCHEDULE_LABEL_NAME)
+        assert label_entry is not None
+        assert label_entry.name == SCHEDULE_LABEL_NAME
+        assert label_entry.icon == SCHEDULE_LABEL_ICON
+
+        timer_entry = ent_reg.async_get(_timer_entity_id("101"))
+        assert timer_entry is not None
+        assert timer_entry.entity_category is None
+        assert label_entry.label_id in timer_entry.labels
+
+        # Non-schedule switches must NOT receive the schedule label.
+        non_schedule_ids = [
+            _mode_entity_id(),
+            SHABBAT_ENTITY_ID,
+            FIXED_TEMP_ENTITY_ID,
+            *(drop_entity_id(i) for i in range(1, 7)),
+        ]
+        for entity_id in non_schedule_ids:
+            reg_entry = ent_reg.async_get(entity_id)
+            assert reg_entry is not None
+            assert label_entry.label_id not in reg_entry.labels
+
+        # Dynamically added schedule via TimerEntitySync also receives the label.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _timer_payload("101"),
+                        _timer_payload("102", label="Dynamic"),
+                    ]
+                ),
+            ),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        dynamic_entry = ent_reg.async_get(_timer_entity_id("102"))
+        assert dynamic_entry is not None
+        assert dynamic_entry.entity_category is None
+        assert label_entry.label_id in dynamic_entry.labels
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_schedule_label_assigned_to_fixed_timers_and_preserves_existing(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """FixedTemperatureTimerSwitch reuses label and preserves user labels."""
+    ent_reg = er.async_get(hass)
+    label_reg = lr.async_get(hass)
+
+    existing_schedule_label = label_reg.async_create(
+        SCHEDULE_LABEL_NAME,
+        color="blue",
+        icon="mdi:calendar-star",
+    )
+    user_label = label_reg.async_create("Morning Routine")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=TEST_USERNAME,
+        unique_id=TEST_USERNAME.lower(),
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options={CONF_ENABLE_NATIVE_API: True},
+        entry_id="dolphin_fixed_label_preserve_test",
+    )
+    entry.add_to_hass(hass)
+
+    pre_existing_fixed = ent_reg.async_get_or_create(
+        Platform.SWITCH,
+        DOMAIN,
+        f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201",
+        config_entry=entry,
+        suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_201",
+    )
+    ent_reg.async_update_entity(
+        pre_existing_fixed.entity_id,
+        labels={user_label.label_id},
+    )
+
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_LOGIN, (200, json.dumps({"sessionToken": "native-token"}))
+    )
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_SETTINGS,
+        (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+    )
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_FIXED_TIMERS,
+        (200, json.dumps([_fixed_timer_payload("201"), _fixed_timer_payload("202")])),
+    )
+    fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        # Pre-existing label is reused without duplicating or overwriting color/icon.
+        matching_labels = [
+            lbl
+            for lbl in label_reg.async_list_labels()
+            if lbl.name == SCHEDULE_LABEL_NAME
+        ]
+        assert len(matching_labels) == 1
+        assert matching_labels[0].label_id == existing_schedule_label.label_id
+        assert matching_labels[0].color == "blue"
+        assert matching_labels[0].icon == "mdi:calendar-star"
+
+        fixed_201 = ent_reg.async_get(pre_existing_fixed.entity_id)
+        fixed_202 = ent_reg.async_get(_fixed_timer_entity_id("202"))
+        assert fixed_201 is not None
+        assert fixed_202 is not None
+        assert fixed_201.entity_category is None
+        assert fixed_202.entity_category is None
+        assert fixed_201.labels == {
+            user_label.label_id,
+            existing_schedule_label.label_id,
+        }
+        assert existing_schedule_label.label_id in fixed_202.labels
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()

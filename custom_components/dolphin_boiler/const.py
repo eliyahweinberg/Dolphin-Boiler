@@ -49,6 +49,8 @@ TIMER_UNIQUE_ID_MARKERS = (
     FIXED_SCHEDULE_UNIQUE_ID_MARKER,
 )
 FIXED_TEMP_SCHEDULE_MODE_SUFFIX = "_fixed_temperature_schedule_mode"
+SCHEDULE_LABEL_NAME = "Dolphin Boiler Schedule"
+SCHEDULE_LABEL_ICON = "mdi:timer-outline"
 
 SERVICE_SET_SCHEDULE = "set_schedule"
 SERVICE_EDIT_SCHEDULE = "edit_schedule"

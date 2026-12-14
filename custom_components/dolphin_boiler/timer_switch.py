@@ -10,6 +10,7 @@ from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.entity import async_generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -30,6 +31,8 @@ from .const import (
     DOMAIN,
     FIXED_SCHEDULE_UNIQUE_ID_MARKER,
     FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
+    SCHEDULE_LABEL_ICON,
+    SCHEDULE_LABEL_NAME,
     SCHEDULE_UNIQUE_ID_MARKER,
     TIMER_UNIQUE_ID_MARKERS,
 )
@@ -125,7 +128,7 @@ class BaseTimerSwitch[TimerT: BaseTimer](
 ):
     """Base switch entity shared by regular and fixed-temperature timers."""
 
-    _attr_icon = "mdi:timer-outline"
+    _attr_icon = SCHEDULE_LABEL_ICON
     schedule: BaseScheduleHandler[TimerT, Any, Any]
     _unique_id_marker: str
 
@@ -149,6 +152,11 @@ class BaseTimerSwitch[TimerT: BaseTimer](
             hass=hass,
         )
         self._attr_device_info = build_device_info(coordinator, device)
+
+    async def async_added_to_hass(self) -> None:
+        """Register entity and assign the Dolphin Boiler Schedule HA label."""
+        await super().async_added_to_hass()
+        _ensure_schedule_label(self.hass, self.entity_id)
 
     @property
     def name(self) -> str:
@@ -404,6 +412,28 @@ def _iter_device_timer_specs(
         )
         for switch_cls in _TIMER_SWITCH_CLASSES
     )
+
+
+def _ensure_schedule_label(hass: HomeAssistant, entity_id: str) -> None:
+    """Assign the schedule HA label to a timer entity, creating it if missing."""
+    ent_reg = er.async_get(hass)
+    ent_entry = ent_reg.async_get(entity_id)
+    if ent_entry is None:
+        return
+
+    label_reg = lr.async_get(hass)
+    label_entry = label_reg.async_get_label_by_name(SCHEDULE_LABEL_NAME)
+    if label_entry is None:
+        label_entry = label_reg.async_create(
+            SCHEDULE_LABEL_NAME,
+            icon=SCHEDULE_LABEL_ICON,
+        )
+
+    if label_entry.label_id not in ent_entry.labels:
+        ent_reg.async_update_entity(
+            entity_id,
+            labels=ent_entry.labels | {label_entry.label_id},
+        )
 
 
 def _remove_timer_entity(
