@@ -11,11 +11,15 @@ from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorStateClass,
 )
-from homeassistant.const import STATE_UNAVAILABLE, UnitOfElectricCurrent
+from homeassistant.const import STATE_UNAVAILABLE, Platform, UnitOfElectricCurrent
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    snapshot_platform,
+)
+from syrupy.assertion import SnapshotAssertion
 
 from custom_components.dolphin_boiler.const import (
     DOMAIN,
@@ -31,7 +35,11 @@ from custom_components.dolphin_boiler.sensor import (
     PowerSensor,
     async_setup_entry,
 )
-from tests.conftest import FakeDolphinCloud
+from tests.conftest import (
+    FakeDolphinCloud,
+    make_add_entities_collector,
+    setup_platform_integration,
+)
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
     DEFAULT_ESTIMATED_TARGET_TIME,
@@ -53,22 +61,37 @@ AVAILABLE_SHOWERS_UNIQUE_ID = (
 )
 
 
+async def test_sensor_snapshot(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Snapshot all sensor entities and states."""
+    async with setup_platform_integration(
+        hass, mock_config_entry, [Platform.SENSOR]
+    ):
+        await snapshot_platform(
+            hass, entity_registry, snapshot, mock_config_entry.entry_id
+        )
+
+
 async def test_sensor_created_when_energy_meter_enabled(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """PowerSensor is created with valid domain, unique_id, and DeviceInfo."""
-    ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
-
-    entry = ent_reg.async_get(ENTITY_ID)
+    entry = entity_registry.async_get(ENTITY_ID)
     assert entry is not None
     assert entry.domain == SENSOR_DOMAIN
     assert entry.unique_id == ELECTRIC_CURRENT_UNIQUE_ID
 
     assert entry.device_id is not None
-    device = dev_reg.async_get(entry.device_id)
+    device = device_registry.async_get(entry.device_id)
     assert device is not None
     # Regression check (1.3): device name is boiler nickname, not "Electric current".
     assert device.name == DEVICE_NICKNAME_PRIMARY
@@ -88,6 +111,7 @@ async def test_sensor_created_when_energy_meter_enabled(
 
 async def test_sensor_not_created_when_not_energy_meter(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
     mock_config_entry: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
@@ -98,16 +122,15 @@ async def test_sensor_not_created_when_not_energy_meter(
     await hass.async_block_till_done()
 
     try:
-        ent_reg = er.async_get(hass)
-        assert ent_reg.async_get(ENTITY_ID) is None
+        assert entity_registry.async_get(ENTITY_ID) is None
         assert hass.states.get(ENTITY_ID) is None
 
-        est_entry = ent_reg.async_get(ESTIMATED_TIME_ENTITY_ID)
+        est_entry = entity_registry.async_get(ESTIMATED_TIME_ENTITY_ID)
         assert est_entry is not None
         assert est_entry.domain == SENSOR_DOMAIN
         assert est_entry.unique_id == ESTIMATED_TIME_UNIQUE_ID
 
-        showers_entry = ent_reg.async_get(AVAILABLE_SHOWERS_ENTITY_ID)
+        showers_entry = entity_registry.async_get(AVAILABLE_SHOWERS_ENTITY_ID)
         assert showers_entry is not None
         assert showers_entry.domain == SENSOR_DOMAIN
         assert showers_entry.unique_id == AVAILABLE_SHOWERS_UNIQUE_ID
@@ -160,29 +183,29 @@ async def test_sensor_empty_data_and_missing_device_guards(
     assert sensor.native_value is None
 
     coordinator.data = {}
-    added: list[Any] = []
-    await async_setup_entry(hass, init_integration, added.extend)
+    added, add_entities = make_add_entities_collector()
+    await async_setup_entry(hass, init_integration, add_entities)
     assert added == []
 
 
 async def test_estimated_time_sensor_registration_and_updates(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """EstimatedTimeSensor registers properly and tracks power, value, and failures."""
-    ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
     coordinator: UpdateCoordinator = init_integration.runtime_data
 
-    entry = ent_reg.async_get(ESTIMATED_TIME_ENTITY_ID)
+    entry = entity_registry.async_get(ESTIMATED_TIME_ENTITY_ID)
     assert entry is not None
     assert entry.domain == SENSOR_DOMAIN
     assert entry.unique_id == ESTIMATED_TIME_UNIQUE_ID
 
     assert entry.device_id is not None
-    device = dev_reg.async_get(entry.device_id)
-    assert device is not None
+    device = device_registry.async_get(entry.device_id)
+    assert isinstance(device, dr.DeviceEntry)
     assert device.name == DEVICE_NICKNAME_PRIMARY
     assert device.manufacturer == MANUFACTURER
     assert (DOMAIN, DEVICE_ID_PRIMARY) in device.identifiers
@@ -272,20 +295,19 @@ async def test_estimated_time_sensor_missing_data_guards(
 
 async def test_available_showers_sensor_registration_and_initial_state(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
     init_integration: MockConfigEntry,
 ) -> None:
     """AvailableShowersSensor registers with expected metadata and initial state."""
-    ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
-
-    entry = ent_reg.async_get(AVAILABLE_SHOWERS_ENTITY_ID)
+    entry = entity_registry.async_get(AVAILABLE_SHOWERS_ENTITY_ID)
     assert entry is not None
     assert entry.domain == SENSOR_DOMAIN
     assert entry.unique_id == AVAILABLE_SHOWERS_UNIQUE_ID
 
     assert entry.device_id is not None
-    device = dev_reg.async_get(entry.device_id)
-    assert device is not None
+    device = device_registry.async_get(entry.device_id)
+    assert isinstance(device, dr.DeviceEntry)
     assert device.name == DEVICE_NICKNAME_PRIMARY
     assert device.manufacturer == MANUFACTURER
     assert (DOMAIN, DEVICE_ID_PRIMARY) in device.identifiers

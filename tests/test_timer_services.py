@@ -232,12 +232,12 @@ async def test_services_registered_described_and_remain_after_last_unload(
 async def test_set_timer_recurring_once_and_refreshes_entities(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
+    entity_registry: er.EntityRegistry,
 ) -> None:
     """set_timer validates payload, calls native API, refreshes, and adds entity."""
     entry = await _setup_entry(hass, fake_dolphin_cloud, timers=[])
     try:
         coordinator: UpdateCoordinator = entry.runtime_data
-        ent_reg = er.async_get(hass)
         fake_dolphin_cloud.set_error(ENDPOINT_SET_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
@@ -271,7 +271,7 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
         assert calls[0].data["day"] == "Sun,Tue"
         assert calls[0].data["isOnce"] == "0"
         assert calls[0].data["quantity"] == "55"
-        entity_201 = ent_reg.async_get_entity_id(
+        entity_201 = entity_registry.async_get_entity_id(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}201",
@@ -314,7 +314,7 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
         await hass.async_block_till_done()
 
         assert "202" in coordinator.data[DEVICE_ID_PRIMARY].timers
-        entity_202 = ent_reg.async_get_entity_id(
+        entity_202 = entity_registry.async_get_entity_id(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}202",
@@ -337,13 +337,13 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
 async def test_edit_and_delete_timer_services(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
+    entity_registry: er.EntityRegistry,
 ) -> None:
     """edit_timer and delete_timer invoke native API endpoints and refresh."""
     entry = await _setup_entry(hass, fake_dolphin_cloud, timers=[_timer_dict("101")])
     try:
         coordinator: UpdateCoordinator = entry.runtime_data
-        ent_reg = er.async_get(hass)
-        entity_101 = ent_reg.async_get_entity_id(
+        entity_101 = entity_registry.async_get_entity_id(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
@@ -410,7 +410,7 @@ async def test_edit_and_delete_timer_services(
         assert delete_calls[0].data is not None
         assert delete_calls[0].data["ID"] == "101"
         assert (
-            ent_reg.async_get_entity_id(
+            entity_registry.async_get_entity_id(
                 Platform.SWITCH,
                 DOMAIN,
                 f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
@@ -1036,6 +1036,7 @@ def test_services_yaml_and_translations_quantity_metadata() -> None:
 async def test_fixed_schedule_services_end_to_end(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
+    entity_registry: er.EntityRegistry,
 ) -> None:
     """set/edit/delete_fixed_schedule work with target_time_only and dt_time."""
     entry = await _setup_entry(
@@ -1043,7 +1044,6 @@ async def test_fixed_schedule_services_end_to_end(
     )
     try:
         coordinator: UpdateCoordinator = entry.runtime_data
-        ent_reg = er.async_get(hass)
         fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(ENDPOINT_DELETE_FIXED_TIMER, _done_ok())
@@ -1097,7 +1097,7 @@ async def test_fixed_schedule_services_end_to_end(
         assert set_calls[0].data["appVersion"] == "3.6"
         assert set_calls[0].data["isTemperatureReduction"] == "0"
         assert set_calls[0].data["maxShowers"] == "0"
-        entity_201 = ent_reg.async_get_entity_id(
+        entity_201 = entity_registry.async_get_entity_id(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201",
