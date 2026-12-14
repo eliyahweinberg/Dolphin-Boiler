@@ -253,6 +253,31 @@ class TestConfigFlow:
         assert result["step_id"] == "user"
         assert result["errors"] == {"base": "auth"}
 
+    async def test_user_flow_get_devices_failure_shows_auth_error(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_devices"],
+            (500, "Internal Server Error"),
+        )
+
+        init_result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: TEST_PASSWORD,
+            },
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "user"
+        assert result["errors"] == {"base": "auth"}
+
     @pytest.mark.parametrize(
         "duplicate_username",
         [

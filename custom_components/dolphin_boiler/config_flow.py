@@ -12,10 +12,9 @@ from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .API.dolphin import Dolphin, User
+from .API.dolphin import Dolphin, DolphinError
 from .API.dolphin_native import DolphinNative
 from .const import (
-    API_AUTH_FAILED,
     ATTR_DEVICE_NAME,
     ATTR_SCHEDULE_ID,
     CONF_ENABLE_NATIVE_API,
@@ -251,10 +250,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _test_credentials(self, username: str, password: str) -> bool:
         dolphin = Dolphin(async_get_clientsession(self.hass))
-        user = User()
-        user.email = username
-        user = await dolphin.getAPIKey(user, password)
-        return bool(user.api and user.api != API_AUTH_FAILED)
+        try:
+            await dolphin.login(username, password)
+        except DolphinError as err:
+            _LOGGER.warning("Dolphin login failed: %s", err)
+            return False
+        return True
 
 
 class DolphinOptionsFlow(config_entries.OptionsFlow):

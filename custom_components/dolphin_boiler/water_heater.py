@@ -1,4 +1,3 @@
-import logging
 from typing import Any
 
 from homeassistant.components.water_heater import WaterHeaterEntity
@@ -27,8 +26,6 @@ from .const import (
 from .coordinator import UpdateCoordinator, build_device_info
 
 OPERATION_LIST = [STATE_ELECTRIC, STATE_OFF]
-
-_LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 1
 
@@ -135,25 +132,18 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
 
         device_data = self.coordinator.data[self._device]
         if device_data.temperature is None or temperature >= device_data.temperature:
-            turned_on = await self.coordinator.dolphin.turnOnManually(
-                self.coordinator.user,
+            user = await self.coordinator.async_ensure_user()
+            await self.coordinator.dolphin.turnOnManually(
+                user,
                 temperature,
                 self._device,
             )
-            if not turned_on:
-                return
             if device_data.fixedTemperature:
-                fixed_updated = await self.coordinator.dolphin.turnOnFixedTemperature(
-                    self.coordinator.user,
+                await self.coordinator.dolphin.turnOnFixedTemperature(
+                    user,
                     self._device,
                     temperature,
                 )
-                if not fixed_updated:
-                    _LOGGER.warning(
-                        "Failed to update fixed temperature for %s to %s",
-                        self._device,
-                        temperature,
-                    )
         else:
             device_data.targetTemperature = device_data.temperature
 
@@ -167,33 +157,27 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
 
         device_data = self.coordinator.data[self._device]
         if operation_mode == STATE_OFF and device_data.power:
-            turned_off = await self.coordinator.dolphin.turnOffManually(
-                self.coordinator.user,
+            user = await self.coordinator.async_ensure_user()
+            await self.coordinator.dolphin.turnOffManually(
+                user,
                 self._device,
             )
-            if not turned_off:
-                return
-
             if device_data.fixedTemperature:
-                fixed_turned_off = (
-                    await self.coordinator.dolphin.turnOffFixedTemperature(
-                        self.coordinator.user,
-                        self._device,
-                    )
+                await self.coordinator.dolphin.turnOffFixedTemperature(
+                    user,
+                    self._device,
                 )
-                if fixed_turned_off:
-                    device_data.fixedTemperature = False
+                device_data.fixedTemperature = False
             await self.coordinator.async_request_refresh()
             self.async_write_ha_state()
 
         elif operation_mode == STATE_ELECTRIC and not device_data.power:
-            turned_on = await self.coordinator.dolphin.turnOnManually(
-                self.coordinator.user,
+            user = await self.coordinator.async_ensure_user()
+            await self.coordinator.dolphin.turnOnManually(
+                user,
                 self._attr_max_temp,
                 self._device,
             )
-            if not turned_on:
-                return
             await self.coordinator.async_request_refresh()
             self.async_write_ha_state()
 

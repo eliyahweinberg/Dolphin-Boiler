@@ -18,7 +18,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .API.models import Device
 from .const import (
     DOMAIN,
-    ENERGY_METER_ENABLED,
     SENSOR_AVAILABLE_SHOWERS_ICON,
     SENSOR_AVAILABLE_SHOWERS_NAME,
     SENSOR_AVAILABLE_SHOWERS_SUFFIX,
@@ -42,11 +41,7 @@ async def async_setup_entry(
 
     if coordinator.data:
         for device in coordinator.data:
-            is_energy_meter = await coordinator.dolphin.isEnergyMeter(
-                coordinator.user,
-                device,
-            )
-            if is_energy_meter == ENERGY_METER_ENABLED:
+            if coordinator.energy_meters.get(device):
                 entities.append(
                     PowerSensor(hass=hass, coordinator=coordinator, device=device)
                 )

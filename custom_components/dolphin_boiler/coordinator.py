@@ -5,19 +5,24 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .API.dolphin import Device, Dolphin, User
+from .API.dolphin import Device, Dolphin, DolphinAuthError, DolphinError, User
 from .API.dolphin_native import DolphinNative
 from .API.models import parse_bool_flag
 from .const import (
     CONF_ENABLE_SCHEDULE_LABEL,
+    CONF_PASSWORD,
+    CONF_USERNAME,
     DEFAULT_DEVICE_NAME,
     DOMAIN,
+    ENERGY_METER_ENABLED,
     MANUFACTURER,
     UPDATE_INTERVAL,
 )
+from .outage import get_outage_tracker
 from .schedules import get_schedule_handler, resolve_schedule_label_name
 from .shower_counter import (
     ShowerPortionTable,
@@ -38,16 +43,22 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         hass: HomeAssistant,
         entry: ConfigEntry,
         dolphin: Dolphin,
-        user: User,
+        user: User | None = None,
         native_api: DolphinNative | None = None,
     ) -> None:
         """Initialize global Dolphin data updater."""
         self.dolphin = dolphin
-        self.user: User = user
+        self.user: User | None = user
         self.native_api: DolphinNative | None = native_api
+        self.energy_meters: dict[str, bool] = {}
         self.timers_synced: set[str] = set()
         self.settings_synced: set[str] = set()
         self._shower_tables: dict[str, ShowerPortionTable] = {}
+        self._device_nicknames: dict[str, str] = {}
+        self._outage_tracker = get_outage_tracker(hass)
+        self._entry = entry
+        if user is not None:
+            self._record_nicknames(user)
         super().__init__(
             hass,
             _LOGGER,
@@ -77,18 +88,40 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             self.config_entry.options if self.config_entry is not None else None
         )
 
+    def _record_nicknames(self, user: User) -> None:
+        """Cache valid device nicknames from the user's device list."""
+        for device_entry in user.device:
+            device_name = device_entry.get("deviceName")
+            if not isinstance(device_name, str):
+                continue
+            nickname = device_entry.get("nickname")
+            if isinstance(nickname, str) and nickname:
+                self._device_nicknames[device_name] = nickname
+            else:
+                self._device_nicknames.pop(device_name, None)
+
     def get_device_name(self, device: str) -> str:
         """Return the configured nickname for a device, or 'Dolphin'."""
-        device_entry = next(
-            (i for i in self.user.device if i.get("deviceName") == device),
-            None,
-        )
-        nickname = device_entry.get("nickname") if device_entry else None
-        return (
-            nickname
-            if isinstance(nickname, str) and nickname
-            else DEFAULT_DEVICE_NAME
-        )
+        if self.user is not None:
+            self._record_nicknames(self.user)
+        return self._device_nicknames.get(device, DEFAULT_DEVICE_NAME)
+
+    async def async_ensure_user(self) -> User:
+        """Return the authenticated Dolphin user, logging in if needed."""
+        if self.user is None:
+            username, password = extract_entry_credentials(self._entry)
+            self.user = await self.dolphin.login(username, password)
+            self._record_nicknames(self.user)
+        return self.user
+
+    async def async_fetch_energy_meters(self) -> None:
+        """Fetch and cache whether each device has an energy meter enabled."""
+        user = await self.async_ensure_user()
+        for device in self.data or {}:
+            self.energy_meters[device] = (
+                await self.dolphin.isEnergyMeter(user, device)
+                == ENERGY_METER_ENABLED
+            )
 
     def get_shower_portion_table(self, device: str) -> ShowerPortionTable | None:
         """Return the pre-computed shower portion table for a device, if available."""
@@ -207,10 +240,25 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     async def _async_update_data(self) -> dict[str, Device]:
         """Fetch data from Dolphin."""
         try:
-            devices = await self.dolphin.update(self.user)
+            user = await self.async_ensure_user()
+            devices = await self.dolphin.update(user)
+        except ConfigEntryError:
+            raise
+        except DolphinAuthError as err:
+            self.user = None
+            if self.data is None:
+                raise ConfigEntryError(str(err)) from err
+            self._outage_tracker.mark_down(self._entry.entry_id, err)
+            raise UpdateFailed(str(err)) from err
+        except DolphinError as err:
+            self.user = None
+            self._outage_tracker.mark_down(self._entry.entry_id, err)
+            raise UpdateFailed(str(err)) from err
         except Exception as err:
             raise UpdateFailed(f"Error communicating with Dolphin API: {err}") from err
 
+        if self.data is not None:
+            self._outage_tracker.mark_up(self._entry.entry_id)
         self._sync_shower_portion_tables(devices)
 
         if self.native_api is not None:
@@ -219,6 +267,23 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 await self._async_update_device_timers(device_name, device)
 
         return devices
+
+
+def extract_entry_credentials(entry: ConfigEntry) -> tuple[str, str]:
+    """Validate and return (username, password) from a config entry."""
+    username = entry.data.get(CONF_USERNAME)
+    password = entry.data.get(CONF_PASSWORD)
+    if (
+        not isinstance(username, str)
+        or not username.strip()
+        or not isinstance(password, str)
+        or not password
+    ):
+        raise ConfigEntryError(
+            "Config entry has no credentials; "
+            "delete it and add the Dolphin integration again"
+        )
+    return username, password
 
 
 def build_device_info(coordinator: UpdateCoordinator, device: str) -> DeviceInfo:

@@ -13,7 +13,16 @@ CONF_ENABLE_SCHEDULE_LABEL = "enable_schedule_label"
 CONF_SCHEDULE_LABEL_NAME = "schedule_label_name"
 
 UPDATE_INTERVAL = timedelta(seconds=30)
-PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.WATER_HEATER]
+OFFLINE_NOTIFY_AFTER = timedelta(minutes=2)
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.SWITCH,
+    Platform.SENSOR,
+    Platform.WATER_HEATER,
+]
+
+BINARY_SENSOR_CONNECTIVITY_SUFFIX = "connectivity"
+BINARY_SENSOR_CONNECTIVITY_NAME = "Cloud connection"
 
 MIN_TEMP = 20
 MAX_TEMP = 71

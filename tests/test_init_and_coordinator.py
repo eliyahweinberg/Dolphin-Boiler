@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -49,6 +51,7 @@ from custom_components.dolphin_boiler.const import (
     FIXED_SCHEDULE_UNIQUE_ID_MARKER,
     FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
     LEGACY_TIMER_UNIQUE_ID_MARKER,
+    OFFLINE_NOTIFY_AFTER,
     SCHEDULE_UNIQUE_ID_MARKER,
     SERVICE_DELETE_FIXED_SCHEDULE,
     SERVICE_DELETE_SCHEDULE,
@@ -59,6 +62,7 @@ from custom_components.dolphin_boiler.const import (
     UPDATE_INTERVAL,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
+from custom_components.dolphin_boiler.outage import get_outage_tracker
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
@@ -151,13 +155,16 @@ class TestSetupAndUnloadLifecycle:
             {},
             {CONF_USERNAME: TEST_USERNAME},
             {CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_USERNAME: "", CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_USERNAME: "   ", CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: ""},
             {CONF_USERNAME: None, CONF_PASSWORD: TEST_PASSWORD},
             {CONF_USERNAME: 12345, CONF_PASSWORD: TEST_PASSWORD},
             {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: None},
             {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: 999},
         ],
     )
-    async def test_setup_entry_returns_false_on_invalid_entry_data(
+    async def test_setup_entry_raises_config_entry_error_on_invalid_entry_data(
         self,
         hass: HomeAssistant,
         fake_dolphin_cloud: FakeDolphinCloud,
@@ -171,7 +178,12 @@ class TestSetupAndUnloadLifecycle:
         )
         entry.add_to_hass(hass)
 
-        assert await async_setup_entry(hass, entry) is False
+        with pytest.raises(ConfigEntryError, match="no credentials"):
+            await async_setup_entry(hass, entry)
+
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_ERROR
         assert fake_dolphin_cloud.calls == []
         assert DOMAIN not in hass.data
 
@@ -216,16 +228,35 @@ class TestSetupAndUnloadLifecycle:
         for svc in _ALL_SCHEDULE_SERVICES:
             assert not hass.services.has_service(DOMAIN, svc)
 
+    async def test_setup_entry_bad_credentials_fails_with_setup_error(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_api_key"],
+            (200, AUTH_FAILED_BODY),
+        )
+        mock_config_entry.add_to_hass(hass)
+        shared_session = async_get_clientsession(hass)
+
+        assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
+        assert not shared_session.closed
+        assert DOMAIN not in hass.data
+
     @pytest.mark.parametrize(
         "override",
         [
-            (200, AUTH_FAILED_BODY),
             (200, HTML_ERROR_BODY),
             (500, "Server Error"),
             TimeoutError("timeout"),
         ],
     )
-    async def test_setup_entry_auth_failure_retries_and_keeps_session_open(
+    async def test_setup_entry_transient_login_failure_retries_and_keeps_session_open(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
@@ -744,6 +775,7 @@ class TestSetupAndUnloadLifecycle:
         assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_devices"])) == 1
         assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 1
         assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+        assert entry.entry_id in get_outage_tracker(hass)._down_since
 
         # Through ConfigEntries.async_setup, ConfigEntryNotReady sets SETUP_RETRY.
         assert not await hass.config_entries.async_setup(entry.entry_id)
@@ -751,6 +783,34 @@ class TestSetupAndUnloadLifecycle:
         assert entry.state is ConfigEntryState.SETUP_RETRY
         assert DOMAIN not in hass.data
         assert not shared_session.closed
+        assert entry.entry_id in get_outage_tracker(hass)._down_since
+
+    async def test_setup_native_enabled_legacy_auth_failure_stops_with_setup_error(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_native_legacy_auth_fail",
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_api_key"],
+            (200, AUTH_FAILED_BODY),
+        )
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        assert DOMAIN not in hass.data
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
 
     async def test_options_update_triggers_config_entry_reload(
         self,
@@ -1442,3 +1502,241 @@ class TestUpdateCoordinator:
         assert DEVICE_ID_PRIMARY in coordinator.settings_synced
         assert DEVICE_ID_PRIMARY in coordinator.timers_synced
         assert third[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled is True
+
+    async def test_setup_entry_is_energy_meter_failure_retries_and_recovers(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["is_energy_meter"],
+            (500, "Server Error"),
+        )
+        mock_config_entry.add_to_hass(hass)
+
+        assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+        assert DOMAIN not in hass.data
+
+        fake_dolphin_cloud.clear_error(API_ENDPOINTS["is_energy_meter"])
+        assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert mock_config_entry.state is ConfigEntryState.LOADED
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+        assert coordinator.energy_meters == {DEVICE_ID_PRIMARY: True}
+        assert (
+            hass.states.get(f"sensor.{DEVICE_ID_PRIMARY.lower()}_electric_current")
+            is not None
+        )
+
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_coordinator_re_logins_automatically_after_api_key_expiration(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
+        assert coordinator.user is not None
+        assert coordinator.user.api == TEST_API_KEY
+
+        # Simulate API key expiration on cloud; next poll fails and clears user.
+        fake_dolphin_cloud.api_key = "rotated-api-key"
+        now = dt_util.utcnow()
+        async_fire_time_changed(hass, now + UPDATE_INTERVAL)
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is False
+        assert coordinator.user is None
+
+        # Next poll re-authenticates automatically and picks up fresh device data.
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_PRIMARY,
+            Power="ON",
+            Temperature=55,
+        )
+        async_fire_time_changed(hass, now + UPDATE_INTERVAL * 2)
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is True
+        assert coordinator.user is not None
+        assert coordinator.user.api == "rotated-api-key"
+        assert coordinator.data[DEVICE_ID_PRIMARY].power is True
+        assert coordinator.data[DEVICE_ID_PRIMARY].temperature == 55.0
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 2
+
+    async def test_coordinator_preserves_device_nickname_while_user_is_none(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+        assert coordinator.get_device_name(DEVICE_ID_PRIMARY) == DEVICE_NICKNAME_PRIMARY
+
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"],
+            TimeoutError("cloud unreachable"),
+        )
+        async_fire_time_changed(hass, dt_util.utcnow() + UPDATE_INTERVAL)
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is False
+        assert coordinator.user is None
+        assert coordinator.get_device_name(DEVICE_ID_PRIMARY) == DEVICE_NICKNAME_PRIMARY
+
+    async def test_outage_tracker_notification_threshold_and_recovery(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        t0 = dt_util.utcnow()
+        current_now = [t0]
+        notification_id = f"{DOMAIN}_{init_integration.entry_id}_offline"
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"],
+            TimeoutError("cloud unreachable"),
+        )
+
+        with patch(
+            "custom_components.dolphin_boiler.outage.dt_util.utcnow",
+            side_effect=lambda: current_now[0],
+        ):
+            # Initial failure at t0: no notification yet.
+            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL)
+            await hass.async_block_till_done()
+            assert notification_id not in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+            # Still before 2-minute threshold: no notification.
+            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER - timedelta(seconds=1)
+            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL * 2)
+            await hass.async_block_till_done()
+            assert notification_id not in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+            # At >= 2 minutes: persistent notification is created.
+            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER
+            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL * 3)
+            await hass.async_block_till_done()
+            notifications = hass.data.get(persistent_notification.DOMAIN, {})
+            assert notification_id in notifications
+            assert notifications[notification_id]["title"] == "Dolphin unavailable"
+            assert (
+                "Unable to reach Dolphin cloud since"
+                in notifications[notification_id]["message"]
+            )
+
+            # Cloud recovers: notification is dismissed.
+            fake_dolphin_cloud.clear_error(API_ENDPOINTS["get_main_screen_data"])
+            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER + UPDATE_INTERVAL
+            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL * 4)
+            await hass.async_block_till_done()
+            assert notification_id not in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+    async def test_outage_tracker_persists_across_setup_retries_and_clears_on_remove(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        t0 = dt_util.utcnow()
+        current_now = [t0]
+        notification_id = f"{DOMAIN}_{mock_config_entry.entry_id}_offline"
+        mock_config_entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"],
+            TimeoutError("offline during startup"),
+        )
+
+        with patch(
+            "custom_components.dolphin_boiler.outage.dt_util.utcnow",
+            side_effect=lambda: current_now[0],
+        ):
+            # First setup attempt at t0 -> SETUP_RETRY, no notification yet.
+            assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+            await hass.async_block_till_done()
+            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+            assert notification_id not in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+            # Subsequent setup retry at t0 + 2 minutes -> notification created.
+            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER
+            assert not await hass.config_entries.async_reload(
+                mock_config_entry.entry_id
+            )
+            await hass.async_block_till_done()
+            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+            assert notification_id in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+        # Removing the config entry dismisses the active outage notification.
+        await hass.config_entries.async_remove(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert notification_id not in hass.data.get(
+            persistent_notification.DOMAIN, {}
+        )
+
+    async def test_outage_tracker_notifies_on_persistent_is_energy_meter_setup_failures(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Persistent isEnergyMeter setup failures preserve _down_since on retries."""
+        t0 = dt_util.utcnow()
+        current_now = [t0]
+        notification_id = f"{DOMAIN}_{mock_config_entry.entry_id}_offline"
+        mock_config_entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["is_energy_meter"],
+            (503, "Service Unavailable"),
+        )
+
+        with patch(
+            "custom_components.dolphin_boiler.outage.dt_util.utcnow",
+            side_effect=lambda: current_now[0],
+        ):
+            assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+            await hass.async_block_till_done()
+            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+            assert notification_id not in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+            # Retry after 2 min: first_refresh succeeds, isEnergyMeter still fails.
+            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER
+            assert not await hass.config_entries.async_reload(
+                mock_config_entry.entry_id
+            )
+            await hass.async_block_till_done()
+            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+            assert notification_id in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+            # Recover and reload -> setup succeeds and notification is dismissed.
+            fake_dolphin_cloud.clear_error(API_ENDPOINTS["is_energy_meter"])
+            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER + UPDATE_INTERVAL
+            assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
+            await hass.async_block_till_done()
+            assert mock_config_entry.state is ConfigEntryState.LOADED
+            assert notification_id not in hass.data.get(
+                persistent_notification.DOMAIN, {}
+            )
+
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()

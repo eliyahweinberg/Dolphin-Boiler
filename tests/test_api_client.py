@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import json
 import socket
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
+from typing import Any
 
 import aiohttp
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.dolphin_boiler.API.dolphin import Dolphin
+from custom_components.dolphin_boiler.API.dolphin import (
+    Dolphin,
+    DolphinAuthError,
+    DolphinConnectionError,
+    DolphinError,
+)
 from custom_components.dolphin_boiler.API.models import Device, User
 from tests.conftest import FakeClientResponse, FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
     AUTH_FAILED_BODY,
+    DEFAULT_ESTIMATED_TARGET_TIME,
     DEVICE_ID_PRIMARY,
     DEVICE_ID_SECONDARY,
     HTML_ERROR_BODY,
@@ -55,6 +63,11 @@ class TestClientSessionAndRequest:
     ) -> None:
         client = Dolphin(client_session)
         assert client.session is client_session
+
+    def test_exception_hierarchy(self) -> None:
+        assert issubclass(DolphinError, HomeAssistantError)
+        assert issubclass(DolphinConnectionError, DolphinError)
+        assert issubclass(DolphinAuthError, DolphinError)
 
     async def test_request_reuses_injected_session(
         self,
@@ -105,7 +118,7 @@ class TestRequestErrorHandling:
     """Tests for HTTP status errors, network exceptions, and malformed JSON."""
 
     @pytest.mark.parametrize("status_code", [400, 404, 500, 502, 503])
-    async def test_non_200_status_returns_none(
+    async def test_non_200_status_raises_connection_error(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -116,12 +129,12 @@ class TestRequestErrorHandling:
             (status_code, HTML_ERROR_BODY),
         )
         client = Dolphin(client_session)
-        result = await client.request(
-            API_ENDPOINTS["get_devices"],
-            "POST",
-            {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
-        )
-        assert result is None
+        with pytest.raises(DolphinConnectionError, match=f"HTTP {status_code}"):
+            await client.request(
+                API_ENDPOINTS["get_devices"],
+                "POST",
+                {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
+            )
 
     @pytest.mark.parametrize(
         "exc",
@@ -131,7 +144,7 @@ class TestRequestErrorHandling:
             socket.gaierror("DNS lookup failed"),
         ],
     )
-    async def test_transport_exceptions_return_none(
+    async def test_transport_exceptions_raise_connection_error(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -139,14 +152,14 @@ class TestRequestErrorHandling:
     ) -> None:
         fake_dolphin_cloud.global_error = exc
         client = Dolphin(client_session)
-        result = await client.request(
-            API_ENDPOINTS["get_devices"],
-            "POST",
-            {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
-        )
-        assert result is None
+        with pytest.raises(DolphinConnectionError):
+            await client.request(
+                API_ENDPOINTS["get_devices"],
+                "POST",
+                {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
+            )
 
-    async def test_malformed_json_returns_none(
+    async def test_malformed_json_raises_dolphin_error(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -156,10 +169,27 @@ class TestRequestErrorHandling:
             (200, MALFORMED_JSON_BODY),
         )
         client = Dolphin(client_session)
+        with pytest.raises(DolphinError, match="Invalid JSON response"):
+            await client.request(
+                API_ENDPOINTS["get_devices"],
+                "POST",
+                {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
+            )
+
+    async def test_empty_json_body_returns_none(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"],
+            (200, "   "),
+        )
+        client = Dolphin(client_session)
         result = await client.request(
-            API_ENDPOINTS["get_devices"],
+            API_ENDPOINTS["get_main_screen_data"],
             "POST",
-            {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
+            {"deviceName": DEVICE_ID_PRIMARY},
         )
         assert result is None
 
@@ -170,7 +200,7 @@ class TestRequestErrorHandling:
     ) -> None:
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["get_api_key"],
-            FakeClientResponse(200, "plain-raw-token"),
+            FakeClientResponse(200, "  plain-raw-token\n"),
         )
         client = Dolphin(client_session)
         result = await client.request(
@@ -181,15 +211,16 @@ class TestRequestErrorHandling:
         assert result == "plain-raw-token"
 
     @pytest.mark.parametrize(
-        ("status_code", "body", "expected_result"),
+        ("status_code", "body", "expected_result", "expected_exc"),
         [
             (
                 200,
                 json.dumps([{"deviceName": DEVICE_ID_PRIMARY}]),
                 [{"deviceName": DEVICE_ID_PRIMARY}],
+                None,
             ),
-            (500, HTML_ERROR_BODY, None),
-            (200, MALFORMED_JSON_BODY, None),
+            (500, HTML_ERROR_BODY, None, DolphinConnectionError),
+            (200, MALFORMED_JSON_BODY, None, DolphinError),
         ],
     )
     async def test_request_closes_response_on_200_and_non_200(
@@ -199,25 +230,87 @@ class TestRequestErrorHandling:
         status_code: int,
         body: str,
         expected_result: object,
+        expected_exc: type[Exception] | None,
     ) -> None:
         response = FakeClientResponse(status_code, body)
         fake_dolphin_cloud.set_error(API_ENDPOINTS["get_devices"], response)
 
         client = Dolphin(client_session)
-        result = await client.request(
-            API_ENDPOINTS["get_devices"],
-            "POST",
-            {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
-        )
+        if expected_exc is not None:
+            with pytest.raises(expected_exc):
+                await client.request(
+                    API_ENDPOINTS["get_devices"],
+                    "POST",
+                    {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
+                )
+        else:
+            result = await client.request(
+                API_ENDPOINTS["get_devices"],
+                "POST",
+                {"email": TEST_USERNAME, "API_Key": TEST_API_KEY},
+            )
+            assert result == expected_result
 
-        assert result == expected_result
         assert response.closed is True
 
 
 class TestAuthAndDeviceDiscovery:
-    """Tests for getAPIKey, getDevices, and update endpoints."""
+    """Tests for login, getAPIKey, getDevices, and update endpoints."""
 
-    async def test_get_api_key_success_and_subsequent_user_reuse(
+    async def test_login_success(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.devices = make_multi_devices_payload()
+        client = Dolphin(client_session)
+
+        user = await client.login(TEST_USERNAME, TEST_PASSWORD)
+
+        assert user.email == TEST_USERNAME
+        assert user.api == TEST_API_KEY
+        assert len(user.device) == 2
+        assert client._user is user
+
+    async def test_login_auth_failure_raises_auth_error(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        client = Dolphin(client_session)
+
+        with pytest.raises(DolphinAuthError, match="Invalid username or password"):
+            await client.login(TEST_USERNAME, "wrong-password")
+
+    async def test_login_html_error_raises_dolphin_error(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_api_key"], (200, HTML_ERROR_BODY)
+        )
+        client = Dolphin(client_session)
+
+        with pytest.raises(DolphinError) as exc_info:
+            await client.login(TEST_USERNAME, TEST_PASSWORD)
+        assert not isinstance(exc_info.value, DolphinAuthError)
+
+    async def test_login_device_list_failure_raises_dolphin_error(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_devices"],
+            (200, json.dumps({"error": "unexpected"})),
+        )
+        client = Dolphin(client_session)
+
+        with pytest.raises(DolphinError, match="Unexpected device list response"):
+            await client.login(TEST_USERNAME, TEST_PASSWORD)
+
+    async def test_get_api_key_success_and_auth_failure(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -229,16 +322,15 @@ class TestAuthAndDeviceDiscovery:
         returned = await client.getAPIKey(user, TEST_PASSWORD)
         assert returned is user
         assert user.api == TEST_API_KEY
+        assert client._user is user
 
-        # Second call hits the `self._user is not None` branch
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["get_api_key"], (200, AUTH_FAILED_BODY)
         )
-        returned_again = await client.getAPIKey(User(), "wrong")
-        assert returned_again is user
-        assert user.api == "failed"
+        with pytest.raises(DolphinAuthError, match="Invalid username or password"):
+            await client.getAPIKey(User(), "wrong")
 
-    async def test_get_api_key_network_failure_leaves_api_none(
+    async def test_get_api_key_network_failure_raises_connection_error(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -250,26 +342,28 @@ class TestAuthAndDeviceDiscovery:
         user.email = TEST_USERNAME
 
         client = Dolphin(client_session)
-        returned = await client.getAPIKey(user, TEST_PASSWORD)
+        with pytest.raises(DolphinConnectionError):
+            await client.getAPIKey(user, TEST_PASSWORD)
 
-        assert returned is user
         assert user.api is None
 
-    async def test_get_api_key_html_body_marks_user_failed(
+    @pytest.mark.parametrize("body", [HTML_ERROR_BODY, "", "   "])
+    async def test_get_api_key_empty_or_html_body_raises_dolphin_error(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
+        body: str,
     ) -> None:
-        fake_dolphin_cloud.set_error(
-            API_ENDPOINTS["get_api_key"], (200, HTML_ERROR_BODY)
-        )
+        fake_dolphin_cloud.set_error(API_ENDPOINTS["get_api_key"], (200, body))
         user = User()
         user.email = TEST_USERNAME
 
         client = Dolphin(client_session)
-        await client.getAPIKey(user, TEST_PASSWORD)
+        with pytest.raises(DolphinError) as exc_info:
+            await client.getAPIKey(user, TEST_PASSWORD)
 
-        assert user.api == "failed"
+        assert not isinstance(exc_info.value, DolphinAuthError)
+        assert user.api is None
 
     async def test_get_devices_success_and_user_reuse(
         self,
@@ -286,7 +380,6 @@ class TestAuthAndDeviceDiscovery:
         assert user.device[0]["deviceName"] == DEVICE_ID_PRIMARY
         assert user.device[1]["deviceName"] == DEVICE_ID_SECONDARY
 
-        # Second call exercises `self._user is not None`
         returned_again = await client.getDevices(user)
         assert returned_again is user
 
@@ -296,18 +389,19 @@ class TestAuthAndDeviceDiscovery:
         assert calls[0].data == {"email": TEST_USERNAME, "API_Key": TEST_API_KEY}
 
     @pytest.mark.parametrize(
-        "override",
+        ("override", "expected_exc"),
         [
-            (500, "Server Error"),
-            (200, json.dumps({"error": "unauthorized"})),
-            aiohttp.ClientConnectionError("offline"),
+            ((500, "Server Error"), DolphinConnectionError),
+            ((200, json.dumps({"error": "unauthorized"})), DolphinError),
+            (aiohttp.ClientConnectionError("offline"), DolphinConnectionError),
         ],
     )
-    async def test_get_devices_non_list_raises_client_error(
+    async def test_get_devices_errors_raise_dolphin_error(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
         override: object,
+        expected_exc: type[Exception],
     ) -> None:
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["get_devices"],
@@ -316,7 +410,7 @@ class TestAuthAndDeviceDiscovery:
         user = _authenticated_user(devices=[])
 
         client = Dolphin(client_session)
-        with pytest.raises(aiohttp.ClientError, match="Failed to fetch devices"):
+        with pytest.raises(expected_exc):
             await client.getDevices(user)
 
     async def test_update_creates_and_updates_devices_in_place(
@@ -353,6 +447,43 @@ class TestAuthAndDeviceDiscovery:
         assert primary_device.temperature == 49.0
         assert primary_device.energy == 11.0
 
+    @pytest.mark.parametrize("empty_body", ["", "{}"])
+    async def test_update_empty_response_preserves_last_known_state(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        empty_body: str,
+    ) -> None:
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_PRIMARY,
+            Power="ON",
+            Energy=11.4,
+            Temperature=48,
+            targetTemperature=60,
+            Shabbat="ON",
+            fixedTemperature="OFF",
+            estimatedTargetTime=DEFAULT_ESTIMATED_TARGET_TIME,
+        )
+        user = _authenticated_user()
+        client = Dolphin(client_session)
+
+        first_map = await client.update(user)
+        device = first_map[DEVICE_ID_PRIMARY]
+
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"], (200, empty_body)
+        )
+        second_map = await client.update(user)
+
+        assert second_map[DEVICE_ID_PRIMARY] is device
+        assert device.power is True
+        assert device.energy == 11.4
+        assert device.temperature == 48.0
+        assert device.targetTemperature == 60.0
+        assert device.shabbat is True
+        assert device.fixedTemperature is False
+        assert device.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
+
     async def test_update_with_empty_device_list_returns_empty_dict(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
@@ -365,18 +496,19 @@ class TestAuthAndDeviceDiscovery:
         assert fake_dolphin_cloud.calls == []
 
     @pytest.mark.parametrize(
-        "override",
+        ("override", "expected_exc"),
         [
-            (500, "Internal Server Error"),
-            (200, json.dumps(["unexpected-list"])),
-            TimeoutError("timed out"),
+            ((500, "Internal Server Error"), DolphinConnectionError),
+            ((200, json.dumps(["unexpected-list"])), DolphinError),
+            (TimeoutError("timed out"), DolphinConnectionError),
         ],
     )
-    async def test_update_non_dict_response_raises_client_error(
+    async def test_update_error_responses_raise_dolphin_error(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
         override: object,
+        expected_exc: type[Exception],
     ) -> None:
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["get_main_screen_data"],
@@ -385,10 +517,7 @@ class TestAuthAndDeviceDiscovery:
         user = _authenticated_user()
 
         client = Dolphin(client_session)
-        with pytest.raises(
-            aiohttp.ClientError,
-            match=f"Failed to fetch data for device {DEVICE_ID_PRIMARY}",
-        ):
+        with pytest.raises(expected_exc):
             await client.update(user)
 
 
@@ -404,11 +533,10 @@ class TestEnergyMeterAndMutations:
             ((200, json.dumps(make_energy_meter_payload(0))), "0"),
             ((200, json.dumps({})), "0"),
             ((200, json.dumps(["not-a-dict"])), "0"),
-            ((500, "error"), "0"),
-            (TimeoutError("timeout"), "0"),
+            ((200, ""), "0"),
         ],
     )
-    async def test_is_energy_meter_normalizes_all_responses(
+    async def test_is_energy_meter_normalizes_200_responses(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -427,6 +555,29 @@ class TestEnergyMeterAndMutations:
         assert result == expected
         assert isinstance(result, str)
 
+    @pytest.mark.parametrize(
+        "override",
+        [
+            (500, "error"),
+            TimeoutError("timeout"),
+        ],
+    )
+    async def test_is_energy_meter_raises_connection_error_on_failure(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        override: object,
+    ) -> None:
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["is_energy_meter"],
+            override,  # type: ignore[arg-type]
+        )
+        user = _authenticated_user()
+
+        client = Dolphin(client_session)
+        with pytest.raises(DolphinConnectionError):
+            await client.isEnergyMeter(user, DEVICE_ID_PRIMARY)
+
     async def test_turn_on_manually_success_and_failure(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
@@ -434,7 +585,7 @@ class TestEnergyMeterAndMutations:
     ) -> None:
         user = _authenticated_user()
         client = Dolphin(client_session)
-        assert await client.turnOnManually(user, 58, DEVICE_ID_PRIMARY) is True
+        await client.turnOnManually(user, 58, DEVICE_ID_PRIMARY)
         call = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])[-1]
         assert call.data == {
             "deviceName": DEVICE_ID_PRIMARY,
@@ -446,7 +597,8 @@ class TestEnergyMeterAndMutations:
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["turn_on_manually"], (502, HTML_ERROR_BODY)
         )
-        assert await client.turnOnManually(user, 58, DEVICE_ID_PRIMARY) is False
+        with pytest.raises(DolphinConnectionError):
+            await client.turnOnManually(user, 58, DEVICE_ID_PRIMARY)
 
     async def test_turn_off_manually_success_and_failure(
         self,
@@ -455,7 +607,7 @@ class TestEnergyMeterAndMutations:
     ) -> None:
         user = _authenticated_user()
         client = Dolphin(client_session)
-        assert await client.turnOffManually(user, DEVICE_ID_PRIMARY) is True
+        await client.turnOffManually(user, DEVICE_ID_PRIMARY)
         call = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"])[-1]
         assert call.data == {
             "deviceName": DEVICE_ID_PRIMARY,
@@ -466,7 +618,8 @@ class TestEnergyMeterAndMutations:
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["turn_off_manually"], TimeoutError("timeout")
         )
-        assert await client.turnOffManually(user, DEVICE_ID_PRIMARY) is False
+        with pytest.raises(DolphinConnectionError):
+            await client.turnOffManually(user, DEVICE_ID_PRIMARY)
 
     async def test_enable_and_disable_shabbat_success_and_failure(
         self,
@@ -475,11 +628,11 @@ class TestEnergyMeterAndMutations:
     ) -> None:
         user = _authenticated_user()
         client = Dolphin(client_session)
-        assert await client.enableShabbat(user, DEVICE_ID_PRIMARY) is True
+        await client.enableShabbat(user, DEVICE_ID_PRIMARY)
         assert (
             fake_dolphin_cloud.device_states[DEVICE_ID_PRIMARY]["Shabbat"] == "ON"
         )
-        assert await client.disableShabbat(user, DEVICE_ID_PRIMARY) is True
+        await client.disableShabbat(user, DEVICE_ID_PRIMARY)
         assert (
             fake_dolphin_cloud.device_states[DEVICE_ID_PRIMARY]["Shabbat"] == "OFF"
         )
@@ -491,8 +644,10 @@ class TestEnergyMeterAndMutations:
             API_ENDPOINTS["disable_shabbat"],
             aiohttp.ClientConnectionError("down"),
         )
-        assert await client.enableShabbat(user, DEVICE_ID_PRIMARY) is False
-        assert await client.disableShabbat(user, DEVICE_ID_PRIMARY) is False
+        with pytest.raises(DolphinConnectionError):
+            await client.enableShabbat(user, DEVICE_ID_PRIMARY)
+        with pytest.raises(DolphinConnectionError):
+            await client.disableShabbat(user, DEVICE_ID_PRIMARY)
 
     async def test_turn_on_and_off_fixed_temperature_success_and_failure(
         self,
@@ -504,9 +659,7 @@ class TestEnergyMeterAndMutations:
             DEVICE_ID_PRIMARY, **make_main_screen_data()
         )
         client = Dolphin(client_session)
-        assert (
-            await client.turnOnFixedTemperature(user, DEVICE_ID_PRIMARY, 52) is True
-        )
+        await client.turnOnFixedTemperature(user, DEVICE_ID_PRIMARY, 52)
         call = fake_dolphin_cloud.get_calls(
             API_ENDPOINTS["set_fixed_temperature"]
         )[-1]
@@ -521,9 +674,7 @@ class TestEnergyMeterAndMutations:
             == "ON"
         )
 
-        assert (
-            await client.turnOffFixedTemperature(user, DEVICE_ID_PRIMARY) is True
-        )
+        await client.turnOffFixedTemperature(user, DEVICE_ID_PRIMARY)
         assert (
             fake_dolphin_cloud.device_states[DEVICE_ID_PRIMARY]["fixedTemperature"]
             == "OFF"
@@ -535,10 +686,51 @@ class TestEnergyMeterAndMutations:
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["turn_off_fixed_temperature"], TimeoutError("timeout")
         )
-        assert (
+        with pytest.raises(DolphinConnectionError):
             await client.turnOnFixedTemperature(user, DEVICE_ID_PRIMARY, 52)
-            is False
-        )
-        assert (
-            await client.turnOffFixedTemperature(user, DEVICE_ID_PRIMARY) is False
-        )
+        with pytest.raises(DolphinConnectionError):
+            await client.turnOffFixedTemperature(user, DEVICE_ID_PRIMARY)
+
+    @pytest.mark.parametrize("body", ["", "ok"])
+    @pytest.mark.parametrize(
+        ("endpoint_key", "invoke"),
+        [
+            (
+                "turn_on_manually",
+                lambda c, u: c.turnOnManually(u, 55, DEVICE_ID_PRIMARY),
+            ),
+            (
+                "turn_off_manually",
+                lambda c, u: c.turnOffManually(u, DEVICE_ID_PRIMARY),
+            ),
+            (
+                "enable_shabbat",
+                lambda c, u: c.enableShabbat(u, DEVICE_ID_PRIMARY),
+            ),
+            (
+                "disable_shabbat",
+                lambda c, u: c.disableShabbat(u, DEVICE_ID_PRIMARY),
+            ),
+            (
+                "set_fixed_temperature",
+                lambda c, u: c.turnOnFixedTemperature(u, DEVICE_ID_PRIMARY, 55),
+            ),
+            (
+                "turn_off_fixed_temperature",
+                lambda c, u: c.turnOffFixedTemperature(u, DEVICE_ID_PRIMARY),
+            ),
+        ],
+    )
+    async def test_command_endpoints_succeed_on_empty_and_plain_text_200(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        body: str,
+        endpoint_key: str,
+        invoke: Callable[[Dolphin, User], Coroutine[Any, Any, None]],
+    ) -> None:
+        fake_dolphin_cloud.set_error(API_ENDPOINTS[endpoint_key], (200, body))
+        user = _authenticated_user()
+        client = Dolphin(client_session)
+
+        await invoke(client, user)
