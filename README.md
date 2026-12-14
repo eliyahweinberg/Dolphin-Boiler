@@ -50,8 +50,53 @@ Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplit
 A device is created for each dolphin unit. Each device contains:
 
 - `Water heater`
+- `Available showers sensor`
 - `Electric current sensor (on supported devices)`
 - `Estimated target time sensor`
 - `Fixed temperature switch`
 - `Sabbath mode switch`
 - `Shower switches`
+- `Schedule switches` *(optional, when Native Mobile API is enabled)*
+
+## Native Mobile API & Schedules (Optional)
+
+During initial integration setup, you can toggle the **Enable native mobile API (schedules)** switch (disabled by default), or enable/disable it later under **Settings → Devices & Services → Dolphin Boiler → Configure**.
+
+When enabled, the integration authenticates with Dolphin's native mobile API (`/API/`) using your same account credentials solely for cloud schedule management, while all boiler control and telemetry continue using the standard Home Assistant API (`/HA/V1/`).
+
+### Schedule Entities
+
+Each configured cloud schedule is added directly under the **Dolphin device** as a dynamic `switch` entity (`switch.<device>_schedule_<schedule_id>`):
+
+- Entities are named `HH:MM <showers>shw <days> · <temp>°` (e.g., `07:00 1shw Sun, Fri · 41°`, `08:00 1.4shw Mon-Fri · 45°`, `07:00 1.3shw Once · 44°`, `07:30 3shw Daily · 50°`), converting degree targets into shower counts using the same pre-computed lookup table as the Available showers sensor (falling back to `°` in the configured Home Assistant temperature unit temporarily if shower temperatures have not loaded yet).
+- Turn the switch **on** or **off** from the device page or dashboards to enable or disable the schedule.
+- Entities are automatically added and removed as schedules are created or deleted.
+- State attributes include `schedule_id`, `time`, `days`, `is_once`, `quantity`, and `label`.
+
+### Managing Schedules in the UI
+
+When the native mobile API is enabled, click **Configure** under **Settings → Devices & Services → Dolphin Boiler** to open the options menu:
+
+- **Integration settings**: Enable or disable the native mobile API.
+- **Add schedule**: Create a new cloud schedule using native time, weekday multi-select, run-once, and quantity selectors.
+- **Edit schedule**: Select an existing cloud schedule and update its time, days, or quantity.
+- **Delete schedule**: Remove an existing cloud schedule.
+
+Changes refresh immediately and automatically add, update, or remove the corresponding schedule `switch` entities on your Dolphin device.
+
+### Schedule Actions (Services)
+
+For automations and scripts (or manual calls via **Developer Tools → Actions**), the integration also provides Home Assistant actions (services):
+
+- **`dolphin_boiler.set_schedule`**: Create a new schedule.
+  - `time` *(required)*: Start time in `HH:MM` or `HH:MM:SS` (24-hour format).
+  - `quantity` *(required)*: Shower count (`1–6`) or target water temperature (`37–71` °C).
+  - `days` *(optional)*: List of days (`Sun`, `Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`); required unless `is_once` is `true`.
+  - `is_once` *(optional)*: Set `true` for a one-time schedule instead of repeating weekly.
+  - `device_name` *(optional)*: Dolphin device identifier (optional when only one device is configured).
+- **`dolphin_boiler.edit_schedule`**: Update an existing schedule.
+  - `schedule_id` *(required)*: Identifier of the schedule to update.
+  - `time`, `quantity`, `days`, `is_once`, `device_name`: Same fields as `set_schedule`.
+- **`dolphin_boiler.delete_schedule`**: Delete an existing schedule.
+  - `schedule_id` *(required)*: Identifier of the schedule to delete.
+  - `device_name` *(optional)*: Dolphin device identifier (optional when only one device is configured).

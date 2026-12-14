@@ -23,7 +23,6 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_UNAVAILABLE,
-    Platform,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
@@ -97,40 +96,6 @@ async def test_water_heater_entity_registration_and_attributes(
         hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
         or state.attributes.get("temperature_unit") is None
     )
-
-
-async def test_legacy_climate_entity_removed_on_upgrade(
-    hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
-    fake_dolphin_cloud: FakeDolphinCloud,
-) -> None:
-    """Setup removes orphaned climate entities belonging to this config entry."""
-    mock_config_entry.add_to_hass(hass)
-    ent_reg = er.async_get(hass)
-    legacy_entry = ent_reg.async_get_or_create(
-        Platform.CLIMATE,
-        DOMAIN,
-        f"climate.{DEVICE_ID_PRIMARY.lower()}",
-        config_entry=mock_config_entry,
-    )
-    existing_switch = ent_reg.async_get_or_create(
-        Platform.SWITCH,
-        DOMAIN,
-        f"switch.{DEVICE_ID_PRIMARY.lower()}_sabbath_mode",
-        config_entry=mock_config_entry,
-    )
-    assert ent_reg.async_get(legacy_entry.entity_id) is not None
-    assert ent_reg.async_get(existing_switch.entity_id) is not None
-
-    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    assert ent_reg.async_get(legacy_entry.entity_id) is None
-    assert ent_reg.async_get(existing_switch.entity_id) is not None
-    assert ent_reg.async_get(ENTITY_ID) is not None
-
-    await hass.config_entries.async_unload(mock_config_entry.entry_id)
-    await hass.async_block_till_done()
 
 
 async def test_water_heater_heating_state_and_shabbat_unavailability(

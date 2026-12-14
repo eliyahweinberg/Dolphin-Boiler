@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from typing import Any
 
-from ..const import API_AUTH_FAILED, MIN_TEMP
+from ..const import API_AUTH_FAILED, MIN_TEMP, MIN_TRIGGER_THRESHOLD
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -17,19 +18,119 @@ API_KEY_SHABBAT = "Shabbat"
 API_KEY_FIXED_TEMPERATURE = "fixedTemperature"
 API_KEY_ESTIMATED_TARGET_TIME = "estimatedTargetTime"
 
+TIMER_KEY_ID = "ID"
+TIMER_KEY_IS_ACTIVE = "isActive"
+TIMER_KEY_TIME = "time"
+TIMER_KEY_BEGIN_TIME = "beginTime"
+TIMER_KEY_END_TIME = "endTime"
+TIMER_KEY_DAY = "day"
+TIMER_KEY_IS_ONCE = "isOnce"
+TIMER_KEY_IS_TARGET_ON_START = "isTargetOnStart"
+TIMER_KEY_TRIGGER_THRESHOLD = "triggerThreshold"
+TIMER_KEY_TEMPERATURE = "temperature"
+TIMER_KEY_QUANTITY = "quantity"
+TIMER_KEY_LABEL = "label"
+TIMER_BOOL_TRUE_VALUE = "1"
+TIMER_ACTIVE_VALUE = TIMER_BOOL_TRUE_VALUE
+TIMER_DAY_SEPARATOR = ","
 
-def _to_float(value: Any) -> float | None:
-    """Convert int, float, or numeric string to float, or None on invalid input."""
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int | float):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value)
-        except ValueError:
+
+def parse_bool_flag(value: Any, true_value: str = TIMER_BOOL_TRUE_VALUE) -> bool:
+    """Parse a Dolphin boolean API flag ('1', 1, or bool) into bool."""
+    if isinstance(value, bool):
+        return value
+    return _to_scalar_str(value) == true_value
+
+
+@dataclass
+class BaseTimer:
+    """Shared fields for Dolphin boiler timers."""
+
+    id: str
+    is_active: bool
+    days: list[str]
+    # Keyword-only so subclasses can declare required fields after BaseTimer.
+    label: str = field(default="", kw_only=True)
+
+
+@dataclass
+class Timer(BaseTimer):
+    """Object holding all information of a Dolphin boiler timer."""
+
+    time: str
+    quantity: int | None
+
+    @property
+    def is_once(self) -> bool:
+        """Return True when the timer has no repeating days."""
+        return len(self.days) == 0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Timer | None:
+        """Parse a Timer object from a Dolphin native API response dict."""
+        common = _parse_common_timer_fields(data)
+        if common is None:
             return None
-    return None
+
+        timer_id, is_active, days, label = common
+        time_str = _to_scalar_str(data.get(TIMER_KEY_TIME))
+        quantity = _to_int(data.get(TIMER_KEY_QUANTITY))
+
+        return cls(
+            id=timer_id,
+            is_active=is_active,
+            time=time_str,
+            days=days,
+            quantity=quantity,
+            label=label,
+        )
+
+
+@dataclass
+class FixedTemperatureTimer(BaseTimer):
+    """Object holding all information of a Dolphin fixed-temperature timer."""
+
+    begin_time: str
+    end_time: str
+    is_once: bool
+    is_target_on_start: bool
+    trigger_threshold: int
+    temperature: int | None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> FixedTemperatureTimer | None:
+        """Parse a FixedTemperatureTimer from a Dolphin native API response dict."""
+        common = _parse_common_timer_fields(data)
+        if common is None:
+            return None
+
+        timer_id, is_active, days, label = common
+        begin_time = _to_scalar_str(data.get(TIMER_KEY_BEGIN_TIME))
+        end_time = _to_scalar_str(data.get(TIMER_KEY_END_TIME))
+        is_once = parse_bool_flag(data.get(TIMER_KEY_IS_ONCE, ""))
+        is_target_on_start = parse_bool_flag(
+            data.get(TIMER_KEY_IS_TARGET_ON_START, "")
+        )
+        parsed_threshold = _to_int(data.get(TIMER_KEY_TRIGGER_THRESHOLD))
+        trigger_threshold = (
+            parsed_threshold
+            if parsed_threshold is not None
+            else MIN_TRIGGER_THRESHOLD
+        )
+        temperature = _to_int(data.get(TIMER_KEY_TEMPERATURE))
+
+        return cls(
+            id=timer_id,
+            is_active=is_active,
+            begin_time=begin_time,
+            end_time=end_time,
+            days=days,
+            is_once=is_once,
+            is_target_on_start=is_target_on_start,
+            trigger_threshold=trigger_threshold,
+            temperature=temperature,
+            label=label,
+        )
 
 
 class User:
@@ -72,6 +173,9 @@ class Device:
         self.shabbat: bool = False
         self.fixedTemperature: bool = False
         self.estimatedTargetTime: str | None = None
+        self.timers: dict[str, Timer] = {}
+        self.is_fixed_temperature_enabled: bool = False
+        self.fixed_timers: dict[str, FixedTemperatureTimer] = {}
         if data is not None:
             self.update_from_dict(data)
 
@@ -143,3 +247,62 @@ class Device:
             self.estimatedTargetTime = None
 
         return self
+
+
+def _to_float(value: Any) -> float | None:
+    """Convert int, float, or numeric string to float, or None on invalid input."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _to_int(value: Any) -> int | None:
+    """Convert int or numeric string to int, or None on invalid input."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _to_scalar_str(value: Any) -> str:
+    """Convert str or non-bool int to stripped string, else empty string."""
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        return ""
+    return str(value).strip()
+
+
+def _parse_timer_days(value: Any) -> list[str]:
+    """Parse a comma-separated day string into stripped day tokens."""
+    day_str = _to_scalar_str(value)
+    return [d.strip() for d in day_str.split(TIMER_DAY_SEPARATOR) if d.strip()]
+
+
+def _parse_common_timer_fields(data: Any) -> tuple[str, bool, list[str], str] | None:
+    """Validate timer payload dict and return (id, is_active, days, label)."""
+    if not isinstance(data, dict):
+        return None
+
+    timer_id = _to_scalar_str(data.get(TIMER_KEY_ID))
+    if not timer_id:
+        return None
+
+    is_active = parse_bool_flag(
+        data.get(TIMER_KEY_IS_ACTIVE, ""),
+        true_value=TIMER_ACTIVE_VALUE,
+    )
+    days = _parse_timer_days(data.get(TIMER_KEY_DAY))
+    label = _to_scalar_str(data.get(TIMER_KEY_LABEL))
+    return timer_id, is_active, days, label
