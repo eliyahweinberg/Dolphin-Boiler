@@ -3,28 +3,21 @@ from __future__ import annotations
 import logging
 
 from homeassistant.components.sensor import (
-    ENTITY_ID_FORMAT,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform, UnitOfElectricCurrent
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import async_generate_entity_id
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .API.models import Device
 from .const import (
-    DOMAIN,
-    ENERGY_METER_ENABLED,
     SENSOR_AVAILABLE_SHOWERS_ICON,
-    SENSOR_AVAILABLE_SHOWERS_NAME,
     SENSOR_AVAILABLE_SHOWERS_SUFFIX,
     UNIT_SHOWERS,
 )
-from .coordinator import UpdateCoordinator, build_device_info
+from .coordinator import DolphinConfigEntry, UpdateCoordinator
+from .entity import DolphinEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,32 +26,26 @@ PARALLEL_UPDATES = 1
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: DolphinConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up Dolphin sensor entities from a config entry."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list[SensorEntity] = []
 
     if coordinator.data:
         for device in coordinator.data:
-            is_energy_meter = await coordinator.dolphin.isEnergyMeter(
-                coordinator.user,
-                device,
-            )
-            if is_energy_meter == ENERGY_METER_ENABLED:
+            if coordinator.energy_meters.get(device):
                 entities.append(
-                    PowerSensor(hass=hass, coordinator=coordinator, device=device)
+                    PowerSensor(coordinator=coordinator, device=device)
                 )
             entities.extend(
                 [
                     EstimatedTimeSensor(
-                        hass=hass,
                         coordinator=coordinator,
                         device=device,
                     ),
                     AvailableShowersSensor(
-                        hass=hass,
                         coordinator=coordinator,
                         device=device,
                     ),
@@ -68,40 +55,20 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class BaseDolphinSensor(CoordinatorEntity[UpdateCoordinator], SensorEntity):
+class BaseDolphinSensor(DolphinEntity, SensorEntity):
     """Shared base class for Dolphin boiler sensor entities."""
 
     _entity_suffix: str
 
     def __init__(
         self,
-        hass: HomeAssistant,
         coordinator: UpdateCoordinator,
         device: str,
     ) -> None:
-        super().__init__(coordinator)
-        self._hass = hass
-        self._device = device
+        super().__init__(coordinator, device)
         self._attr_unique_id = (
             f"{Platform.SENSOR}.{device.lower()}_{self._entity_suffix}"
         )
-        self.entity_id = async_generate_entity_id(
-            ENTITY_ID_FORMAT,
-            f"{device}_{self._entity_suffix}",
-            hass=hass,
-        )
-        self._attr_device_info = build_device_info(coordinator, device)
-
-    @property
-    def available(self) -> bool:
-        """Return availability."""
-        return super().available and self._get_device() is not None
-
-    def _get_device(self) -> Device | None:
-        """Return the latest coordinator Device payload for this entity."""
-        if not self.coordinator.data:
-            return None
-        return self.coordinator.data.get(self._device)
 
 
 class PowerSensor(BaseDolphinSensor):
@@ -111,7 +78,7 @@ class PowerSensor(BaseDolphinSensor):
     _attr_native_unit_of_measurement = UnitOfElectricCurrent.AMPERE
     _attr_device_class = SensorDeviceClass.CURRENT
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_name = "Electric current"
+    _attr_translation_key = "electric_current"
     _attr_icon = "mdi:lightning-bolt"
 
     @property
@@ -125,7 +92,7 @@ class EstimatedTimeSensor(BaseDolphinSensor):
     """Sensor exposing the Dolphin boiler's estimated target time."""
 
     _entity_suffix = "estimated_target_time"
-    _attr_name = "Estimated target time"
+    _attr_translation_key = "estimated_target_time"
     _attr_icon = "mdi:timer-sand"
 
     @property
@@ -150,7 +117,7 @@ class AvailableShowersSensor(BaseDolphinSensor):
     """Sensor exposing the estimated number of available hot showers."""
 
     _entity_suffix = SENSOR_AVAILABLE_SHOWERS_SUFFIX
-    _attr_name = SENSOR_AVAILABLE_SHOWERS_NAME
+    _attr_translation_key = "available_showers"
     _attr_icon = SENSOR_AVAILABLE_SHOWERS_ICON
     _attr_native_unit_of_measurement = UNIT_SHOWERS
     _attr_state_class = SensorStateClass.MEASUREMENT

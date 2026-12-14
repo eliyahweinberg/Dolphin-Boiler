@@ -13,6 +13,7 @@ import aiohttp
 from aiohttp.hdrs import METH_POST
 from yarl import URL
 
+from .dolphin import DolphinAuthError
 from .models import FixedTemperatureTimer, Timer
 from .timer_api import (
     ENDPOINT_DELETE_FIXED_TIMER as ENDPOINT_DELETE_FIXED_TIMER,
@@ -98,6 +99,10 @@ ENDPOINT_DISABLE_FIXED_TEMPERATURE = (
 _HTTP_AUTH_ERROR = object()
 
 
+class DolphinNativeAuthError(DolphinAuthError):
+    """Dolphin native mobile API rejected the credentials."""
+
+
 class DolphinNative:
     """Client for Dolphin native mobile JSON API endpoints."""
 
@@ -114,6 +119,8 @@ class DolphinNative:
         self.email: str = email
         self._password: str = password
         self._session_token: str | None = None
+        self._auth_failed: bool = False
+        self._auth_error: str | None = None
         self._auth_lock: asyncio.Lock = asyncio.Lock()
         self.timers = RegularTimerApi(self)
         self.fixed_timers = FixedTimerApi(self)
@@ -126,6 +133,8 @@ class DolphinNative:
     async def login(self) -> bool:
         """Authenticate with /API/login.php and store the session token."""
         async with self._auth_lock:
+            self._auth_failed = False
+            self._auth_error = None
             return await self._login_unlocked()
 
     async def get_settings(self, device_name: str) -> dict[str, Any] | None:
@@ -358,11 +367,28 @@ class DolphinNative:
             PARAM_PLATFORM: DEFAULT_PLATFORM,
         }
         response = await self._request(ENDPOINT_LOGIN, payload)
+        if response is _HTTP_AUTH_ERROR:
+            self._session_token = None
+            self._auth_failed = True
+            self._auth_error = "Dolphin native API rejected credentials"
+            raise DolphinNativeAuthError(self._auth_error)
+
         if isinstance(response, dict):
             token = response.get(RESPONSE_KEY_SESSION_TOKEN)
             if isinstance(token, str) and token.strip():
                 self._session_token = token.strip()
+                self._auth_failed = False
+                self._auth_error = None
                 return True
+
+            error = _get_case_insensitive(response, RESPONSE_KEY_ERROR)
+            if error and str(error).strip():
+                self._session_token = None
+                self._auth_failed = True
+                self._auth_error = (
+                    f"Dolphin native API login rejected: {str(error).strip()}"
+                )
+                raise DolphinNativeAuthError(self._auth_error)
 
         self._session_token = None
         return False
@@ -370,6 +396,11 @@ class DolphinNative:
     async def _ensure_token(self) -> str | None:
         """Return the cached session token or log in under _auth_lock."""
         async with self._auth_lock:
+            if self._auth_failed:
+                raise DolphinNativeAuthError(
+                    self._auth_error
+                    or "Dolphin native API credentials were rejected"
+                )
             if self._session_token is None and not await self._login_unlocked():
                 return None
             return self._session_token
@@ -377,6 +408,11 @@ class DolphinNative:
     async def _refresh_token(self, failed_token: str) -> str | None:
         """Re-login under _auth_lock unless another task already refreshed."""
         async with self._auth_lock:
+            if self._auth_failed:
+                raise DolphinNativeAuthError(
+                    self._auth_error
+                    or "Dolphin native API credentials were rejected"
+                )
             if self._session_token in (None, failed_token) and not (
                 await self._login_unlocked()
             ):

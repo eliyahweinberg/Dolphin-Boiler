@@ -400,19 +400,27 @@ def mock_dolphin() -> Iterator[MagicMock]:
         user.device = make_devices_payload()
         return user
 
+    async def _login(email: str, password: str) -> User:
+        user = User()
+        user.email = email
+        await _get_api_key(user, password)
+        await _get_devices(user)
+        return user
+
     async def _update(_user: User) -> dict[str, Device]:
         return {DEVICE_ID_PRIMARY: Device(make_main_screen_data())}
 
     client.getAPIKey = AsyncMock(side_effect=_get_api_key)
     client.getDevices = AsyncMock(side_effect=_get_devices)
+    client.login = AsyncMock(side_effect=_login)
     client.update = AsyncMock(side_effect=_update)
     client.isEnergyMeter = AsyncMock(return_value="1")
-    client.turnOnManually = AsyncMock(return_value=True)
-    client.turnOffManually = AsyncMock(return_value=True)
-    client.enableShabbat = AsyncMock(return_value=True)
-    client.disableShabbat = AsyncMock(return_value=True)
-    client.turnOnFixedTemperature = AsyncMock(return_value=True)
-    client.turnOffFixedTemperature = AsyncMock(return_value=True)
+    client.turnOnManually = AsyncMock(return_value=None)
+    client.turnOffManually = AsyncMock(return_value=None)
+    client.enableShabbat = AsyncMock(return_value=None)
+    client.disableShabbat = AsyncMock(return_value=None)
+    client.turnOnFixedTemperature = AsyncMock(return_value=None)
+    client.turnOffFixedTemperature = AsyncMock(return_value=None)
 
     with (
         patch(

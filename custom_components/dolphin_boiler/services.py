@@ -36,13 +36,6 @@ def async_register_services(hass: HomeAssistant) -> None:
             )
 
 
-def async_unregister_services(hass: HomeAssistant) -> None:
-    """Remove Dolphin domain schedule services."""
-    for service_name in _SERVICE_HANDLERS:
-        if hass.services.has_service(DOMAIN, service_name):
-            hass.services.async_remove(DOMAIN, service_name)
-
-
 async def _async_handle_set(
     hass: HomeAssistant,
     call: ServiceCall,
@@ -162,10 +155,11 @@ def _validate_schedule_id(raw_schedule_id: Any) -> str:
 def _get_available_devices(hass: HomeAssistant) -> list[tuple[UpdateCoordinator, str]]:
     """Return all (coordinator, device_name) pairs currently available."""
     return [
-        (coordinator, dev_name)
-        for coordinator in hass.data.get(DOMAIN, {}).values()
-        if isinstance(coordinator, UpdateCoordinator) and coordinator.data
-        for dev_name in coordinator.data
+        (entry.runtime_data, dev_name)
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+        if isinstance(getattr(entry, "runtime_data", None), UpdateCoordinator)
+        and entry.runtime_data.data
+        for dev_name in entry.runtime_data.data
     ]
 
 

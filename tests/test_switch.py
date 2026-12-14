@@ -20,13 +20,14 @@ from homeassistant.const import (
     Platform,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.dolphin_boiler.API.dolphin import DolphinConnectionError
 from custom_components.dolphin_boiler.API.dolphin_native import (
     ENDPOINT_DISABLE_FIXED_TEMPERATURE,
     ENDPOINT_DISABLE_FIXED_TIMER,
@@ -89,14 +90,16 @@ from tests.fixtures.api_responses import (
     TEST_USERNAME,
 )
 
-SHABBAT_ENTITY_ID = f"switch.{DEVICE_ID_PRIMARY.lower()}_sabbath_mode"
-FIXED_TEMP_ENTITY_ID = f"switch.{DEVICE_ID_PRIMARY.lower()}_fixed_temperature"
+SHABBAT_ENTITY_ID = "switch.master_boiler_sabbath_mode"
+FIXED_TEMP_ENTITY_ID = "switch.master_boiler_fixed_temperature"
 WATER_HEATER_ENTITY_ID = "water_heater.master_boiler"
 
 
 def drop_entity_id(index: int) -> str:
     """Return the expected entity_id for DropSwitch 1..6."""
-    return f"switch.{DEVICE_ID_PRIMARY.lower()}_drop{index}"
+    temp = DEFAULT_SHOWER_TEMPERATURES[index - 1]
+    unit = "shower" if index == 1 else "showers"
+    return f"switch.master_boiler_{index}_{unit}_{temp}deg"
 
 
 async def test_switch_registration_unique_ids_and_device_name(
@@ -154,7 +157,7 @@ async def test_shabbat_switch_turn_on_off_and_failure(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """ShabbatSwitch toggles Shabbat mode and gates water heater + drop switches."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     await hass.services.async_call(
         SWITCH_DOMAIN,
@@ -169,16 +172,17 @@ async def test_shabbat_switch_turn_on_off_and_failure(
     assert hass.states.get(WATER_HEATER_ENTITY_ID).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
     assert hass.states.get(drop_entity_id(3)).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
 
-    # Failed disableShabbat keeps state ON and skips refresh.
+    # Failed disableShabbat raises HomeAssistantError and keeps state ON.
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["disable_shabbat"], (500, "err")
     )
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_OFF,
-        {ATTR_ENTITY_ID: SHABBAT_ENTITY_ID},
-        blocking=True,
-    )
+    with pytest.raises(DolphinConnectionError):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: SHABBAT_ENTITY_ID},
+            blocking=True,
+        )
     assert coordinator.data[DEVICE_ID_PRIMARY].shabbat is True
 
     # Successful turn off restores water heater and drop switches.
@@ -196,16 +200,17 @@ async def test_shabbat_switch_turn_on_off_and_failure(
     assert hass.states.get(WATER_HEATER_ENTITY_ID).state != STATE_UNAVAILABLE  # type: ignore[union-attr]
     assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # Failed enableShabbat keeps state OFF.
+    # Failed enableShabbat raises HomeAssistantError and keeps state OFF.
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["enable_shabbat"], (500, "err")
     )
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_ON,
-        {ATTR_ENTITY_ID: SHABBAT_ENTITY_ID},
-        blocking=True,
-    )
+    with pytest.raises(DolphinConnectionError):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: SHABBAT_ENTITY_ID},
+            blocking=True,
+        )
     assert coordinator.data[DEVICE_ID_PRIMARY].shabbat is False
 
 
@@ -215,7 +220,7 @@ async def test_fixed_temperature_switch_turn_on_off_and_failure(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """FixedTemperature toggles fixed temp mode and makes DropSwitches unavailable."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     await hass.services.async_call(
         SWITCH_DOMAIN,
@@ -232,16 +237,17 @@ async def test_fixed_temperature_switch_turn_on_off_and_failure(
     assert hass.states.get(FIXED_TEMP_ENTITY_ID).state == STATE_ON  # type: ignore[union-attr]
     assert hass.states.get(drop_entity_id(3)).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
 
-    # Failed turnOffFixedTemperature leaves fixedTemperature=True.
+    # Failed turnOffFixedTemperature raises and leaves fixedTemperature=True.
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_off_fixed_temperature"], (500, "err")
     )
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_OFF,
-        {ATTR_ENTITY_ID: FIXED_TEMP_ENTITY_ID},
-        blocking=True,
-    )
+    with pytest.raises(DolphinConnectionError):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: FIXED_TEMP_ENTITY_ID},
+            blocking=True,
+        )
     assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is True
 
     # Successful turn off.
@@ -256,49 +262,52 @@ async def test_fixed_temperature_switch_turn_on_off_and_failure(
     assert hass.states.get(FIXED_TEMP_ENTITY_ID).state == STATE_OFF  # type: ignore[union-attr]
     assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # Failed turnOnFixedTemperature leaves fixedTemperature=False.
+    # Failed turnOnFixedTemperature raises and leaves fixedTemperature=False.
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["set_fixed_temperature"], (500, "err")
     )
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_ON,
-        {ATTR_ENTITY_ID: FIXED_TEMP_ENTITY_ID},
-        blocking=True,
-    )
+    with pytest.raises(DolphinConnectionError):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: FIXED_TEMP_ENTITY_ID},
+            blocking=True,
+        )
     assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is False
 
 
-async def test_drop_switch_turn_on_off_and_mutual_exclusion(
+async def test_drop_switch_turn_on_off_and_validation(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """DropSwitch turns boiler on to shower temp, locks peers, and resets on off."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    """DropSwitch stays available while heating, validates turn-on, and syncs state."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
-    # Current temp is 42°C; drop1 is 38°C (< 42) so turning it on is ignored.
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_ON,
-        {ATTR_ENTITY_ID: drop_entity_id(1)},
-        blocking=True,
-    )
+    # Current temp is 42°C; drop1 is 38°C (< 42) -> raises ServiceValidationError.
+    with pytest.raises(ServiceValidationError, match="hotter than"):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: drop_entity_id(1)},
+            blocking=True,
+        )
     assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
 
-    # Drop 3 is 50°C (>= 42); failed API call leaves _is_on False.
+    # Drop 3 is 50°C (>= 42); failed API call raises and leaves state OFF.
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_on_manually"], (500, "err")
     )
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_ON,
-        {ATTR_ENTITY_ID: drop_entity_id(3)},
-        blocking=True,
-    )
+    with pytest.raises(DolphinConnectionError):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: drop_entity_id(3)},
+            blocking=True,
+        )
     assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # Successful turn on of drop 3 -> peer drop switches become unavailable.
+    # Successful turn on of drop 3 -> peer drop switches STAY AVAILABLE (STATE_OFF).
     await hass.services.async_call(
         SWITCH_DOMAIN,
         SERVICE_TURN_ON,
@@ -312,21 +321,32 @@ async def test_drop_switch_turn_on_off_and_mutual_exclusion(
     assert on_calls[1].data is not None
     assert on_calls[1].data["temperature"] == 50
     assert hass.states.get(drop_entity_id(3)).state == STATE_ON  # type: ignore[union-attr]
-    assert hass.states.get(drop_entity_id(4)).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
+    assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # Failed turnOffManually leaves drop 3 ON.
+    # Attempting to turn on drop 4 while already heating raises ServiceValidationError.
+    with pytest.raises(ServiceValidationError, match="already heating"):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: drop_entity_id(4)},
+            blocking=True,
+        )
+    assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])) == 2
+
+    # Failed turnOffManually raises and leaves drop 3 ON.
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_off_manually"], (500, "err")
     )
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_OFF,
-        {ATTR_ENTITY_ID: drop_entity_id(3)},
-        blocking=True,
-    )
+    with pytest.raises(DolphinConnectionError):
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: drop_entity_id(3)},
+            blocking=True,
+        )
     assert hass.states.get(drop_entity_id(3)).state == STATE_ON  # type: ignore[union-attr]
 
-    # Turn off drop 3 -> calls turnOffManually and restores peer drop switches.
+    # Turn off drop 3 -> calls turnOffManually and sets drop 3 OFF.
     await hass.services.async_call(
         SWITCH_DOMAIN,
         SERVICE_TURN_OFF,
@@ -338,20 +358,29 @@ async def test_drop_switch_turn_on_off_and_mutual_exclusion(
     assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
     assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # If drop 3 is ON and cloud reports Power=OFF externally, is_on resets to False.
-    await hass.services.async_call(
-        SWITCH_DOMAIN,
-        SERVICE_TURN_ON,
-        {ATTR_ENTITY_ID: drop_entity_id(3)},
-        blocking=True,
+    # External / app heating to drop 4 (56°C) reflects drop 4 ON and peers OFF.
+    fake_dolphin_cloud.set_device_state(
+        DEVICE_ID_PRIMARY, Power="ON", targetTemperature=56
     )
+    await coordinator.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get(drop_entity_id(3)).state == STATE_ON  # type: ignore[union-attr]
+    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
+    assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
 
+    # External heating to non-drop temp (65°C) leaves all drops OFF and available.
+    fake_dolphin_cloud.set_device_state(
+        DEVICE_ID_PRIMARY, Power="ON", targetTemperature=65
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    for idx in range(1, 7):
+        assert hass.states.get(drop_entity_id(idx)).state == STATE_OFF  # type: ignore[union-attr]
+
+    # Cloud reports Power=OFF externally -> drop switches all report OFF.
     fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Power="OFF")
     await coordinator.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
+    assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
 
 
 async def test_switch_missing_data_and_edge_guards(
@@ -360,16 +389,10 @@ async def test_switch_missing_data_and_edge_guards(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Switch entities and async_setup_entry handle missing/empty coordinator data."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
-    drop = DropSwitch(
-        hass=hass, coordinator=coordinator, index=1, device=DEVICE_ID_PRIMARY
-    )
-    shabbat = ShabbatSwitch(
-        hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
-    )
-    fixed = FixedTemperature(
-        hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
-    )
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    drop = DropSwitch(coordinator=coordinator, index=1, device=DEVICE_ID_PRIMARY)
+    shabbat = ShabbatSwitch(coordinator=coordinator, device=DEVICE_ID_PRIMARY)
+    fixed = FixedTemperature(coordinator=coordinator, device=DEVICE_ID_PRIMARY)
     for entity in (drop, shabbat, fixed):
         monkeypatch.setattr(entity, "async_write_ha_state", lambda: None)
     monkeypatch.setattr(
@@ -379,6 +402,21 @@ async def test_switch_missing_data_and_edge_guards(
     # FixedTemperature with targetTemperature=None -> early return.
     coordinator.data[DEVICE_ID_PRIMARY]._targetTemperature = None
     await fixed.async_turn_on()
+
+    # DropSwitch with temperature=None and power=True, targetTemperature=None ->
+    # falls back to _is_on.
+    coordinator.data[DEVICE_ID_PRIMARY]._temperature = None
+    coordinator.data[DEVICE_ID_PRIMARY].power = False
+    await drop.async_turn_on()
+    assert drop._is_on is True
+    coordinator.data[DEVICE_ID_PRIMARY].power = True
+    coordinator.data[DEVICE_ID_PRIMARY]._targetTemperature = None
+    assert drop.is_on is True
+
+    # DropSwitch with non-numeric showerTemperature -> _drop_temperature is None.
+    coordinator.data[DEVICE_ID_PRIMARY].showerTemperature = [{"temp": "bad"}]
+    assert drop._drop_temperature is None
+    assert drop.available is False
 
     # DropSwitch with showerTemperature=None -> name has no temp, unavailable.
     coordinator.data[DEVICE_ID_PRIMARY].showerTemperature = None
@@ -423,10 +461,39 @@ def _timer_payload(
     }
 
 
-def _timer_entity_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
-    return f"switch.{device.lower()}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
+def _timer_unique_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
+    return f"{Platform.SWITCH}.{device.lower()}{SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
 
 
+def _fixed_timer_unique_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
+    return (
+        f"{Platform.SWITCH}.{device.lower()}"
+        f"{FIXED_SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
+    )
+
+
+def _get_timer_entity_id(
+    ent_reg: er.EntityRegistry,
+    timer_id: str,
+    device: str = DEVICE_ID_PRIMARY,
+) -> str | None:
+    return ent_reg.async_get_entity_id(
+        Platform.SWITCH, DOMAIN, _timer_unique_id(timer_id, device)
+    )
+
+
+def _get_fixed_timer_entity_id(
+    ent_reg: er.EntityRegistry,
+    timer_id: str,
+    device: str = DEVICE_ID_PRIMARY,
+) -> str | None:
+    return ent_reg.async_get_entity_id(
+        Platform.SWITCH, DOMAIN, _fixed_timer_unique_id(timer_id, device)
+    )
+
+
+def _mode_entity_id() -> str:
+    return "switch.master_boiler_fixed_temperature_schedule_mode"
 def _fixed_timer_payload(
     timer_id: str,
     *,
@@ -452,14 +519,6 @@ def _fixed_timer_payload(
         "temperature": temperature,
         "label": label,
     }
-
-
-def _fixed_timer_entity_id(timer_id: str, device: str = DEVICE_ID_PRIMARY) -> str:
-    return f"switch.{device.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}{timer_id}"
-
-
-def _mode_entity_id(device: str = DEVICE_ID_PRIMARY) -> str:
-    return f"switch.{device.lower()}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
 
 
 async def _setup_native_entry(
@@ -507,7 +566,7 @@ async def test_timer_switch_not_created_when_native_api_disabled(
     init_integration: MockConfigEntry,
 ) -> None:
     """No TimerSwitch entities or listener are registered when native API is off."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     assert coordinator.native_api_enabled is False
     ent_reg = er.async_get(hass)
     timer_entries = [
@@ -530,9 +589,9 @@ async def test_timer_switch_not_created_when_native_api_disabled(
     coordinator.async_set_updated_data(coordinator.data)
     await hass.async_block_till_done()
 
-    assert hass.states.get(_timer_entity_id("999")) is None
+    assert _get_timer_entity_id(ent_reg, "999") is None
     assert hass.states.get(_mode_entity_id()) is None
-    assert hass.states.get(_fixed_timer_entity_id("999")) is None
+    assert _get_fixed_timer_entity_id(ent_reg, "999") is None
 
 
 async def test_timer_switch_registration_attributes_and_toggling(
@@ -560,12 +619,14 @@ async def test_timer_switch_registration_attributes_and_toggling(
     ]
     entry = await _setup_native_entry(hass, fake_dolphin_cloud, initial_timers)
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         ent_reg = er.async_get(hass)
         dev_reg = dr.async_get(hass)
 
-        e1 = _timer_entity_id("101")
-        e2 = _timer_entity_id("102")
+        e1 = _get_timer_entity_id(ent_reg, "101")
+        e2 = _get_timer_entity_id(ent_reg, "102")
+        assert e1 is not None
+        assert e2 is not None
 
         reg1 = ent_reg.async_get(e1)
         reg2 = ent_reg.async_get(e2)
@@ -723,12 +784,16 @@ async def test_timer_switch_dynamic_add_and_remove(
         ],
     )
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         ent_reg = er.async_get(hass)
 
-        assert hass.states.get(_timer_entity_id("101")) is not None
-        assert hass.states.get(_timer_entity_id("102")) is not None
-        assert hass.states.get(_timer_entity_id("103")) is None
+        e101 = _get_timer_entity_id(ent_reg, "101")
+        e102 = _get_timer_entity_id(ent_reg, "102")
+        assert e101 is not None
+        assert e102 is not None
+        assert hass.states.get(e101) is not None
+        assert hass.states.get(e102) is not None
+        assert _get_timer_entity_id(ent_reg, "103") is None
 
         # Refresh with 101 removed and 103 added -> 103 added, 101 removed.
         fake_dolphin_cloud.set_error(
@@ -746,11 +811,12 @@ async def test_timer_switch_dynamic_add_and_remove(
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-        assert ent_reg.async_get(_timer_entity_id("101")) is None
-        assert hass.states.get(_timer_entity_id("101")) is None
-        assert hass.states.get(_timer_entity_id("102")) is not None
-        assert ent_reg.async_get(_timer_entity_id("103")) is not None
-        state_103 = hass.states.get(_timer_entity_id("103"))
+        assert ent_reg.async_get(e101) is None
+        assert hass.states.get(e101) is None
+        assert hass.states.get(e102) is not None
+        e103 = _get_timer_entity_id(ent_reg, "103")
+        assert e103 is not None
+        state_103 = hass.states.get(e103)
         assert state_103 is not None
         assert state_103.state == STATE_ON
 
@@ -776,14 +842,14 @@ async def test_timer_switch_dynamic_add_and_remove(
 
         assert len(removed_calls) == 1
         assert removed_calls[0]._timer_id == "103"
-        state_103_after = hass.states.get(_timer_entity_id("103"))
+        state_103_after = hass.states.get(e103)
         assert state_103_after is None or state_103_after.state == STATE_UNAVAILABLE
 
         # None coordinator.data leaves remaining timer entities untouched.
         none_data: Any = None
         coordinator.async_set_updated_data(none_data)
         await hass.async_block_till_done()
-        assert ent_reg.async_get(_timer_entity_id("102")) is not None
+        assert ent_reg.async_get(e102) is not None
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -832,7 +898,8 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
     ]
     entry = await _setup_native_entry(hass, fake_dolphin_cloud, initial_timers)
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
+        ent_reg = er.async_get(hass)
 
         expected_names = {
             "101": "07:30 3.8shw Sun-Thu · 55° · Morning",
@@ -843,8 +910,13 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
             "106": "07:30 1.3shw Once · 40° · Fractional",
             "107": "3.8shw Once · 55° · NoTime",
         }
+        timer_entity_ids = {
+            tid: _get_timer_entity_id(ent_reg, tid) for tid in expected_names
+        }
         for timer_id, expected_name in expected_names.items():
-            state = hass.states.get(_timer_entity_id(timer_id))
+            eid = timer_entity_ids[timer_id]
+            assert eid is not None
+            state = hass.states.get(eid)
             assert state is not None
             assert state.attributes["icon"] == "mdi:timer-outline"
             friendly_name = state.attributes["friendly_name"]
@@ -870,8 +942,10 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-        state_105 = hass.states.get(_timer_entity_id("105"))
-        state_106 = hass.states.get(_timer_entity_id("106"))
+        assert timer_entity_ids["105"] is not None
+        assert timer_entity_ids["106"] is not None
+        state_105 = hass.states.get(timer_entity_ids["105"])
+        state_106 = hass.states.get(timer_entity_ids["106"])
         assert state_105 is not None
         assert state_106 is not None
         assert state_105.attributes["friendly_name"] in {
@@ -888,9 +962,12 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-        state_101 = hass.states.get(_timer_entity_id("101"))
-        state_102 = hass.states.get(_timer_entity_id("102"))
-        state_103 = hass.states.get(_timer_entity_id("103"))
+        assert timer_entity_ids["101"] is not None
+        assert timer_entity_ids["102"] is not None
+        assert timer_entity_ids["103"] is not None
+        state_101 = hass.states.get(timer_entity_ids["101"])
+        state_102 = hass.states.get(timer_entity_ids["102"])
+        state_103 = hass.states.get(timer_entity_ids["103"])
         assert state_101 is not None
         assert state_102 is not None
         assert state_103 is not None
@@ -912,7 +989,7 @@ async def test_timer_switch_name_formatting_and_dynamic_shower_temp_updates(
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-        state_101_f = hass.states.get(_timer_entity_id("101"))
+        state_101_f = hass.states.get(timer_entity_ids["101"])
         assert state_101_f is not None
         # 55°C == 131°F
         assert state_101_f.attributes["friendly_name"] in {
@@ -934,9 +1011,8 @@ async def test_timer_switch_missing_timer_and_native_disabled_guards(
         hass, fake_dolphin_cloud, [_timer_payload("101")]
     )
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         timer_switch = TimerSwitch(
-            hass=hass,
             coordinator=coordinator,
             device=DEVICE_ID_PRIMARY,
             timer_id="999",
@@ -1081,7 +1157,7 @@ async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
         assert await hass.config_entries.async_setup(synced_entry.entry_id)
         await hass.async_block_till_done()
         try:
-            coordinator: UpdateCoordinator = hass.data[DOMAIN][synced_entry.entry_id]
+            coordinator: UpdateCoordinator = synced_entry.runtime_data
             assert device_name in coordinator.timers_synced
             assert ent_reg.async_get(orphan_schedule.entity_id) is None
             assert ent_reg.async_get(legacy_timer_orphan.entity_id) is None
@@ -1121,9 +1197,7 @@ async def test_startup_orphan_timer_cleanup_synced_vs_unsynced(
         assert await hass.config_entries.async_setup(unsynced_entry.entry_id)
         await hass.async_block_till_done()
         try:
-            unsynced_coord: UpdateCoordinator = hass.data[DOMAIN][
-                unsynced_entry.entry_id
-            ]
+            unsynced_coord: UpdateCoordinator = unsynced_entry.runtime_data
             assert device_name not in unsynced_coord.timers_synced
             assert ent_reg.async_get(preserved_schedule.entity_id) is not None
             assert ent_reg.async_get(preserved_legacy_timer.entity_id) is not None
@@ -1140,7 +1214,7 @@ async def test_sync_timer_entities_skips_async_remove_when_hass_is_none(
     """_sync_timer_entities guards fallback removal when entity.hass is None."""
     entry = await _setup_native_entry(hass, fake_dolphin_cloud, [_timer_payload("101")])
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         ent_reg = er.async_get(hass)
         timer_102 = Timer(
             id="102",
@@ -1205,17 +1279,13 @@ async def test_drop_switch_name_fahrenheit_unit_system(
     init_integration: MockConfigEntry,
 ) -> None:
     """DropSwitch.name converts Celsius to Fahrenheit with degree symbol only."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     hass.config.units = US_CUSTOMARY_SYSTEM
 
     # DEFAULT_SHOWER_TEMPERATURES = (38, 44, 50, 56, 62, 68)
     # 38°C -> 100°F, 44°C -> 111°F
-    drop1 = DropSwitch(
-        hass=hass, coordinator=coordinator, index=1, device=DEVICE_ID_PRIMARY
-    )
-    drop2 = DropSwitch(
-        hass=hass, coordinator=coordinator, index=2, device=DEVICE_ID_PRIMARY
-    )
+    drop1 = DropSwitch(coordinator=coordinator, index=1, device=DEVICE_ID_PRIMARY)
+    drop2 = DropSwitch(coordinator=coordinator, index=2, device=DEVICE_ID_PRIMARY)
     assert drop1.name == "1 Shower · 100°"
     assert drop2.name == "2 Showers · 111°"
 
@@ -1250,7 +1320,7 @@ async def test_fixed_temp_schedule_mode_switch_lifecycle_and_availability(
         settings={"isFixedTemperatureEnabled": "0"},
     )
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         ent_reg = er.async_get(hass)
         entity_id = _mode_entity_id()
         reg_entry = ent_reg.async_get(entity_id)
@@ -1349,7 +1419,7 @@ async def test_fixed_temp_schedule_mode_switch_lifecycle_and_availability(
 
         # Direct availability & guard checks for settings_synced / native_api_enabled.
         mode_switch = FixedTemperatureScheduleModeSwitch(
-            hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
+            coordinator=coordinator, device=DEVICE_ID_PRIMARY
         )
         monkeypatch.setattr(mode_switch, "async_write_ha_state", lambda: None)
         assert mode_switch.available is True
@@ -1409,11 +1479,13 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
         fixed_timers=initial_fixed,
     )
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         ent_reg = er.async_get(hass)
 
-        e1 = _fixed_timer_entity_id("201")
-        e2 = _fixed_timer_entity_id("202")
+        e1 = _get_fixed_timer_entity_id(ent_reg, "201")
+        e2 = _get_fixed_timer_entity_id(ent_reg, "202")
+        assert e1 is not None
+        assert e2 is not None
         reg1 = ent_reg.async_get(e1)
         assert reg1 is not None
         assert reg1.unique_id == (
@@ -1533,7 +1605,6 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
 
         # Missing/blank fixed timer falls back to timer_id.
         missing_switch = FixedTemperatureTimerSwitch(
-            hass=hass,
             coordinator=coordinator,
             device=DEVICE_ID_PRIMARY,
             timer_id="999",
@@ -1623,8 +1694,8 @@ async def test_fixed_and_regular_entity_registry_pruning_on_startup_and_mode_swi
         assert ent_reg.async_get(stale_regular.entity_id) is None
         assert ent_reg.async_get(stale_fixed.entity_id) is None
         assert ent_reg.async_get(kept_fixed.entity_id) is not None
-        assert hass.states.get(_fixed_timer_entity_id("201")) is not None
-        assert hass.states.get(_timer_entity_id("101")) is None
+        assert hass.states.get(kept_fixed.entity_id) is not None
+        assert _get_timer_entity_id(ent_reg, "101") is None
 
         # Toggle mode switch OFF -> switches to regular mode, prunes 201, adds 101.
         fake_dolphin_cloud.set_error(
@@ -1642,13 +1713,14 @@ async def test_fixed_and_regular_entity_registry_pruning_on_startup_and_mode_swi
         )
         await hass.async_block_till_done()
 
-        assert ent_reg.async_get(_fixed_timer_entity_id("201")) is None
-        assert hass.states.get(_fixed_timer_entity_id("201")) is None
-        assert ent_reg.async_get(_timer_entity_id("101")) is not None
-        assert hass.states.get(_timer_entity_id("101")) is not None
+        assert ent_reg.async_get(kept_fixed.entity_id) is None
+        assert hass.states.get(kept_fixed.entity_id) is None
+        e_101 = _get_timer_entity_id(ent_reg, "101")
+        assert e_101 is not None
+        assert hass.states.get(e_101) is not None
 
         # Refresh back into fixed mode -> prunes 101 and re-adds 201.
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         fake_dolphin_cloud.set_error(
             ENDPOINT_GET_SETTINGS,
             (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
@@ -1656,10 +1728,11 @@ async def test_fixed_and_regular_entity_registry_pruning_on_startup_and_mode_swi
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-        assert ent_reg.async_get(_timer_entity_id("101")) is None
-        assert hass.states.get(_timer_entity_id("101")) is None
-        assert ent_reg.async_get(_fixed_timer_entity_id("201")) is not None
-        assert hass.states.get(_fixed_timer_entity_id("201")) is not None
+        assert ent_reg.async_get(e_101) is None
+        assert hass.states.get(e_101) is None
+        e_201 = _get_fixed_timer_entity_id(ent_reg, "201")
+        assert e_201 is not None
+        assert hass.states.get(e_201) is not None
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -1685,12 +1758,14 @@ async def test_schedule_label_not_created_or_assigned_by_default(
         extra_options=extra_options,
     )
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         ent_reg = er.async_get(hass)
         label_reg = lr.async_get(hass)
 
         assert list(label_reg.async_list_labels()) == []
-        reg_101 = ent_reg.async_get(_timer_entity_id("101"))
+        e_101 = _get_timer_entity_id(ent_reg, "101")
+        assert e_101 is not None
+        reg_101 = ent_reg.async_get(e_101)
         assert reg_101 is not None
         assert reg_101.labels == set()
 
@@ -1711,7 +1786,9 @@ async def test_schedule_label_not_created_or_assigned_by_default(
         await hass.async_block_till_done()
 
         assert list(label_reg.async_list_labels()) == []
-        reg_102 = ent_reg.async_get(_timer_entity_id("102"))
+        e_102 = _get_timer_entity_id(ent_reg, "102")
+        assert e_102 is not None
+        reg_102 = ent_reg.async_get(e_102)
         assert reg_102 is not None
         assert reg_102.labels == set()
 
@@ -1724,7 +1801,9 @@ async def test_schedule_label_not_created_or_assigned_by_default(
         await hass.async_block_till_done()
 
         assert list(label_reg.async_list_labels()) == []
-        fixed_201 = ent_reg.async_get(_fixed_timer_entity_id("201"))
+        e_201 = _get_fixed_timer_entity_id(ent_reg, "201")
+        assert e_201 is not None
+        fixed_201 = ent_reg.async_get(e_201)
         assert fixed_201 is not None
         assert fixed_201.labels == set()
     finally:
@@ -1760,7 +1839,7 @@ async def test_schedule_label_assigned_to_regular_and_dynamic_timers_only(
         extra_options=extra_options,
     )
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         ent_reg = er.async_get(hass)
         label_reg = lr.async_get(hass)
 
@@ -1769,7 +1848,9 @@ async def test_schedule_label_assigned_to_regular_and_dynamic_timers_only(
         assert label_entry.name == expected_label_name
         assert label_entry.icon == SCHEDULE_LABEL_ICON
 
-        timer_entry = ent_reg.async_get(_timer_entity_id("101"))
+        e_101 = _get_timer_entity_id(ent_reg, "101")
+        assert e_101 is not None
+        timer_entry = ent_reg.async_get(e_101)
         assert timer_entry is not None
         assert timer_entry.entity_category is None
         assert label_entry.label_id in timer_entry.labels
@@ -1802,7 +1883,9 @@ async def test_schedule_label_assigned_to_regular_and_dynamic_timers_only(
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-        dynamic_entry = ent_reg.async_get(_timer_entity_id("102"))
+        e_102 = _get_timer_entity_id(ent_reg, "102")
+        assert e_102 is not None
+        dynamic_entry = ent_reg.async_get(e_102)
         assert dynamic_entry is not None
         assert dynamic_entry.entity_category is None
         assert label_entry.label_id in dynamic_entry.labels
@@ -1879,7 +1962,9 @@ async def test_schedule_label_assigned_to_fixed_timers_and_preserves_existing(
         assert matching_labels[0].icon == "mdi:calendar-star"
 
         fixed_201 = ent_reg.async_get(pre_existing_fixed.entity_id)
-        fixed_202 = ent_reg.async_get(_fixed_timer_entity_id("202"))
+        e_202 = _get_fixed_timer_entity_id(ent_reg, "202")
+        assert e_202 is not None
+        fixed_202 = ent_reg.async_get(e_202)
         assert fixed_201 is not None
         assert fixed_202 is not None
         assert fixed_201.entity_category is None
@@ -1917,7 +2002,8 @@ async def test_schedule_label_rename_and_disable_end_to_end_via_options_flow(
         assert initial_label is not None
         user_label = label_reg.async_create("User Keep")
 
-        timer_id = _timer_entity_id("101")
+        timer_id = _get_timer_entity_id(ent_reg, "101")
+        assert timer_id is not None
         timer_entry = ent_reg.async_get(timer_id)
         assert timer_entry is not None
         ent_reg.async_update_entity(
@@ -1986,3 +2072,49 @@ async def test_schedule_label_rename_and_disable_end_to_end_via_options_flow(
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+async def test_drop_switch_parses_string_temps_and_ignores_malformed_entries(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """DropSwitch accepts numeric string temps and rejects bool/NaN/non-dict items."""
+    from homeassistant.exceptions import ServiceValidationError
+
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    device = coordinator.data[DEVICE_ID_PRIMARY]
+
+    device.showerTemperature = [
+        {"temp": "50"},
+        {"temp": True},
+        {"temp": float("nan")},
+        None,  # type: ignore[list-item]
+    ]
+    device.power = True
+    device._targetTemperature = 50.0
+
+    drops = [
+        DropSwitch(
+            coordinator=coordinator,
+            index=i,
+            device=DEVICE_ID_PRIMARY,
+        )
+        for i in range(1, 5)
+    ]
+    drop1, drop2, drop3, drop4 = drops
+
+    assert drop1.available is True
+    assert drop1.is_on is True
+    assert drop1.name == "1 Shower · 50°"
+    assert drop2.available is False
+    assert drop3.available is False
+    assert drop4.available is False
+
+    # Turning on while heating with targetTemperature=None does not print "None°C".
+    device._targetTemperature = None
+    with pytest.raises(
+        ServiceValidationError,
+        match="The boiler is already heating; turn it off first",
+    ):
+        await drop1.async_turn_on()

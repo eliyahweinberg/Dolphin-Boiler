@@ -32,6 +32,7 @@ from custom_components.dolphin_boiler.API.dolphin_native import (
     ENDPOINT_SET_FIXED_TIMER,
     ENDPOINT_SET_TIMER,
     DolphinNative,
+    DolphinNativeAuthError,
     _get_case_insensitive,
     _is_auth_error,
     _is_success,
@@ -184,13 +185,56 @@ class TestInitAndLogin:
         assert call.timeout.total == DEFAULT_REQUEST_TIMEOUT
 
     @pytest.mark.parametrize(
+        ("response_override", "expected_match"),
+        [
+            (
+                (200, json.dumps({"Error": "wrong password"})),
+                "Dolphin native API login rejected: wrong password",
+            ),
+            (
+                (200, json.dumps({"error": "  invalid email  "})),
+                "Dolphin native API login rejected: invalid email",
+            ),
+            (
+                (200, json.dumps({"ERROR": "account locked"})),
+                "Dolphin native API login rejected: account locked",
+            ),
+            (
+                (HTTPStatus.UNAUTHORIZED, HTML_ERROR_BODY),
+                "Dolphin native API rejected credentials",
+            ),
+            (
+                (HTTPStatus.FORBIDDEN, HTML_ERROR_BODY),
+                "Dolphin native API rejected credentials",
+            ),
+        ],
+    )
+    async def test_login_auth_refusal_clears_token_and_raises_auth_error(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+        response_override: tuple[int | HTTPStatus, str],
+        expected_match: str,
+    ) -> None:
+        fake_dolphin_cloud.queue_response(ENDPOINT_LOGIN, _login_ok())
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+        assert await client.login() is True
+        assert client.session_token == TEST_SESSION_TOKEN
+
+        status_code, body = response_override
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, (int(status_code), body))
+        with pytest.raises(DolphinNativeAuthError, match=expected_match):
+            await client.login()
+        assert client.session_token is None
+
+    @pytest.mark.parametrize(
         "response_override",
         [
-            (200, json.dumps({"Error": "wrong password"})),
             (200, json.dumps({"sessionToken": ""})),
             (200, json.dumps({"sessionToken": "   "})),
             (200, json.dumps({"sessionToken": None})),
             (200, json.dumps({"sessionToken": 12345})),
+            (200, json.dumps({"Error": "   "})),
             (200, json.dumps(["unexpected-list"])),
             (500, HTML_ERROR_BODY),
             (200, MALFORMED_JSON_BODY),
@@ -199,7 +243,7 @@ class TestInitAndLogin:
             socket.gaierror("dns error"),
         ],
     )
-    async def test_login_failure_clears_existing_token_and_returns_false(
+    async def test_login_transient_failure_clears_existing_token_and_returns_false(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -216,6 +260,25 @@ class TestInitAndLogin:
         )
         assert await client.login() is False
         assert client.session_token is None
+
+    async def test_explicit_login_resets_auth_failed_and_succeeds(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.queue_response(
+            ENDPOINT_LOGIN,
+            (200, json.dumps({"Error": "wrong password"})),
+            _login_ok(),
+        )
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        with pytest.raises(DolphinNativeAuthError):
+            await client.login()
+        assert client.session_token is None
+
+        assert await client.login() is True
+        assert client.session_token == TEST_SESSION_TOKEN
 
 
 class TestAuthedRequestAndRetry:
@@ -244,7 +307,20 @@ class TestAuthedRequestAndRetry:
             "accessToken": TEST_SESSION_TOKEN,
         }
 
-    async def test_returns_none_or_false_without_calling_endpoint_when_login_fails(
+    async def test_returns_none_or_false_on_transient_login_failure(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, (500, HTML_ERROR_BODY))
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        assert await client.get_timers(DEVICE_ID_PRIMARY) is None
+        assert await client.enable_timer("101") is False
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_TIMER) == []
+
+    async def test_auth_refusal_blocks_subsequent_authed_requests_without_relogin(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -254,10 +330,16 @@ class TestAuthedRequestAndRetry:
         )
         client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
 
-        assert await client.get_timers(DEVICE_ID_PRIMARY) is None
-        assert await client.enable_timer("101") is False
+        with pytest.raises(DolphinNativeAuthError, match="bad login"):
+            await client.get_settings(DEVICE_ID_PRIMARY)
+        with pytest.raises(DolphinNativeAuthError, match="bad login"):
+            await client.get_timers(DEVICE_ID_PRIMARY)
+        with pytest.raises(DolphinNativeAuthError, match="bad login"):
+            await client._authed_request(ENDPOINT_GET_TIMERS, {"deviceName": "D1"})
+
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 1
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_SETTINGS) == []
         assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
-        assert fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_TIMER) == []
 
     async def test_reuses_existing_token_without_relogging_in(
         self,
@@ -326,7 +408,7 @@ class TestAuthedRequestAndRetry:
             "accessToken": TEST_REFRESHED_TOKEN,
         }
 
-    async def test_auth_error_when_relogin_fails_returns_false_without_retry(
+    async def test_auth_error_when_relogin_refused_raises_and_blocks_subsequent_calls(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -335,6 +417,38 @@ class TestAuthedRequestAndRetry:
             ENDPOINT_LOGIN,
             _login_ok(TEST_SESSION_TOKEN),
             (200, json.dumps({"Error": "credentials revoked"})),
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_ENABLE_TIMER,
+            (200, json.dumps({"Error": "authentication failed"})),
+        )
+
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+        assert await client.login() is True
+
+        with pytest.raises(DolphinNativeAuthError, match="credentials revoked"):
+            await client.enable_timer("101")
+        assert client.session_token is None
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 2
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_TIMER)) == 1
+
+        with pytest.raises(DolphinNativeAuthError, match="credentials revoked"):
+            await client.get_settings(DEVICE_ID_PRIMARY)
+        with pytest.raises(DolphinNativeAuthError, match="credentials revoked"):
+            await client.get_timers(DEVICE_ID_PRIMARY)
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 2
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_SETTINGS) == []
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
+
+    async def test_auth_error_when_relogin_transient_failure_returns_false(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.queue_response(
+            ENDPOINT_LOGIN,
+            _login_ok(TEST_SESSION_TOKEN),
+            (500, HTML_ERROR_BODY),
         )
         fake_dolphin_cloud.set_error(
             ENDPOINT_ENABLE_TIMER,
@@ -625,7 +739,7 @@ class TestAuthedRequestAndRetry:
     @pytest.mark.parametrize(
         "status_code", [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN]
     )
-    async def test_http_auth_status_when_relogin_fails_returns_failure_without_retry(
+    async def test_http_auth_status_when_relogin_fails_raises_and_blocks(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -643,10 +757,17 @@ class TestAuthedRequestAndRetry:
 
         client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
         assert await client.login() is True
-        assert await client.get_timers(DEVICE_ID_PRIMARY) is None
+        with pytest.raises(DolphinNativeAuthError, match="rejected credentials"):
+            await client.get_timers(DEVICE_ID_PRIMARY)
         assert client.session_token is None
         assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 2
         assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)) == 1
+
+        with pytest.raises(DolphinNativeAuthError, match="rejected credentials"):
+            await client._authed_request(
+                ENDPOINT_GET_SETTINGS, {"deviceName": DEVICE_ID_PRIMARY}
+            )
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 2
 
 
 class TestGetTimers:
@@ -1253,7 +1374,8 @@ class TestDiagnosticLogging:
             (200, json.dumps({"Error": "wrong password"})),
             _login_ok(),
         )
-        assert await client.login() is False
+        with pytest.raises(DolphinNativeAuthError, match="wrong password"):
+            await client.login()
         assert any(
             record.levelno == logging.WARNING
             and ENDPOINT_LOGIN in record.message

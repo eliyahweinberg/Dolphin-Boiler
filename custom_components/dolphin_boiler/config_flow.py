@@ -11,11 +11,15 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
-from .API.dolphin import Dolphin, User
-from .API.dolphin_native import DolphinNative
+from .API.dolphin import Dolphin, DolphinError
+from .API.dolphin_native import DolphinNative, DolphinNativeAuthError
 from .const import (
-    API_AUTH_FAILED,
     ATTR_DEVICE_NAME,
     ATTR_SCHEDULE_ID,
     CONF_ENABLE_NATIVE_API,
@@ -46,6 +50,8 @@ from .timer_switch import remove_schedule_label_from_entry_timers
 _LOGGER = logging.getLogger(__name__)
 
 _STEP_USER = "user"
+_STEP_REAUTH_CONFIRM = "reauth_confirm"
+_STEP_RECONFIGURE = "reconfigure"
 _STEP_SCHEDULE_LABEL_OPTION = "schedule_label_option"
 _STEP_SCHEDULE_LABEL = "schedule_label"
 _STEP_INIT = "init"
@@ -66,6 +72,12 @@ _ABORT_SCHEDULE_MODE_CHANGED = "schedule_mode_changed"
 _ABORT_SCHEDULE_ADDED = "schedule_added"
 _ABORT_SCHEDULE_UPDATED = "schedule_updated"
 _ABORT_SCHEDULE_DELETED = "schedule_deleted"
+_ABORT_REAUTH_SUCCESSFUL = "reauth_successful"
+_ABORT_RECONFIGURE_SUCCESSFUL = "reconfigure_successful"
+
+_PASSWORD_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+)
 
 
 def is_native_api_enabled(entry: config_entries.ConfigEntry) -> bool:
@@ -126,18 +138,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(username.lower())
             self._abort_if_unique_id_configured()
 
-            if not await self._test_credentials(username, password):
-                self._errors[_ERROR_FIELD_BASE] = _ERROR_AUTH
+            if (
+                error := await self._async_validate_credentials(
+                    username,
+                    password,
+                    check_native=enable_native_api,
+                )
+            ) is not None:
+                self._errors[_ERROR_FIELD_BASE] = error
                 return await self._show_config_form(user_input)
 
             if enable_native_api:
-                if not await _test_native_credentials(
-                    self.hass,
-                    username,
-                    password,
-                ):
-                    self._errors[_ERROR_FIELD_BASE] = _ERROR_NATIVE_AUTH
-                    return await self._show_config_form(user_input)
                 self._pending_username = username
                 self._pending_password = password
                 return await self.async_step_schedule_label_option()
@@ -233,10 +244,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             CONF_USERNAME,
                             default=defaults.get(CONF_USERNAME, vol.UNDEFINED),
                         ): str,
-                        vol.Required(
-                            CONF_PASSWORD,
-                            default=defaults.get(CONF_PASSWORD, vol.UNDEFINED),
-                        ): str,
+                        vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
                         vol.Optional(
                             CONF_ENABLE_NATIVE_API,
                             default=bool(
@@ -249,15 +257,125 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=self._errors,
         )
 
+    async def async_step_reauth(
+        self,
+        entry_data: Mapping[str, Any],
+    ) -> ConfigFlowResult:
+        """Handle re-authentication when stored credentials fail."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Confirm updated credentials during re-authentication."""
+        return await self._async_update_credentials_step(
+            entry=self._get_reauth_entry(),
+            step_id=_STEP_REAUTH_CONFIRM,
+            success_reason=_ABORT_REAUTH_SUCCESSFUL,
+            user_input=user_input,
+        )
+
+    async def async_step_reconfigure(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Handle reconfiguration of Dolphin account credentials."""
+        return await self._async_update_credentials_step(
+            entry=self._get_reconfigure_entry(),
+            step_id=_STEP_RECONFIGURE,
+            success_reason=_ABORT_RECONFIGURE_SUCCESSFUL,
+            user_input=user_input,
+        )
+
+    async def _async_update_credentials_step(
+        self,
+        *,
+        entry: config_entries.ConfigEntry,
+        step_id: str,
+        success_reason: str,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Validate and save updated credentials for reauth or reconfigure."""
+        errors: dict[str, str] = {}
+        default_username = str(entry.data.get(CONF_USERNAME, ""))
+
+        if user_input is not None:
+            username = str(user_input[CONF_USERNAME]).strip()
+            password = str(user_input[CONF_PASSWORD])
+            default_username = username
+            if (
+                error := await self._async_validate_credentials(
+                    username,
+                    password,
+                    check_native=is_native_api_enabled(entry),
+                )
+            ) is not None:
+                errors[_ERROR_FIELD_BASE] = error
+            else:
+                new_unique_id = username.lower()
+                if new_unique_id != entry.unique_id:
+                    await self.async_set_unique_id(new_unique_id)
+                    self._abort_if_unique_id_configured()
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=new_unique_id,
+                    title=username,
+                    data_updates={
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: password,
+                    },
+                    reason=success_reason,
+                )
+
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=cast(
+                Any,
+                vol.Schema(
+                    {
+                        vol.Required(
+                            CONF_USERNAME,
+                            default=default_username or vol.UNDEFINED,
+                        ): str,
+                        vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
+                    }
+                ),
+            ),
+            errors=errors,
+        )
+
+    async def _async_validate_credentials(
+        self,
+        username: str,
+        password: str,
+        *,
+        check_native: bool,
+    ) -> str | None:
+        """Validate cloud and optional native credentials, returning an error key."""
+        if not username or not password:
+            return _ERROR_AUTH
+        if not await self._test_credentials(username, password):
+            return _ERROR_AUTH
+        if check_native and not await _test_native_credentials(
+            self.hass,
+            username,
+            password,
+        ):
+            return _ERROR_NATIVE_AUTH
+        return None
+
     async def _test_credentials(self, username: str, password: str) -> bool:
         dolphin = Dolphin(async_get_clientsession(self.hass))
-        user = User()
-        user.email = username
-        user = await dolphin.getAPIKey(user, password)
-        return bool(user.api and user.api != API_AUTH_FAILED)
+        try:
+            await dolphin.login(username, password)
+        except DolphinError as err:
+            _LOGGER.warning("Dolphin login failed: %s", err)
+            return False
+        return True
 
 
-class DolphinOptionsFlow(config_entries.OptionsFlow):
+class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
     """Handle options for Dolphin."""
 
     def __init__(self) -> None:
@@ -579,7 +697,9 @@ class DolphinOptionsFlow(config_entries.OptionsFlow):
 
     def _get_coordinator(self) -> UpdateCoordinator | None:
         """Return the loaded UpdateCoordinator for this config entry, if any."""
-        coordinator = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
+        if self.config_entry.state is not config_entries.ConfigEntryState.LOADED:
+            return None
+        coordinator = getattr(self.config_entry, "runtime_data", None)
         return coordinator if isinstance(coordinator, UpdateCoordinator) else None
 
     def _get_native_context(self) -> tuple[UpdateCoordinator, DolphinNative] | None:
@@ -834,4 +954,8 @@ async def _test_native_credentials(
 ) -> bool:
     """Validate credentials against the Dolphin native mobile API."""
     native = DolphinNative(async_get_clientsession(hass), username, password)
-    return await native.login()
+    try:
+        return await native.login()
+    except DolphinNativeAuthError as err:
+        _LOGGER.warning("Dolphin native login failed: %s", err)
+        return False

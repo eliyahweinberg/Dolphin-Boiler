@@ -21,7 +21,6 @@ from custom_components.dolphin_boiler.const import (
     DOMAIN,
     MANUFACTURER,
     SENSOR_AVAILABLE_SHOWERS_ICON,
-    SENSOR_AVAILABLE_SHOWERS_NAME,
     SENSOR_AVAILABLE_SHOWERS_SUFFIX,
     UNIT_SHOWERS,
 )
@@ -41,9 +40,15 @@ from tests.fixtures.api_responses import (
     make_shower_temperatures,
 )
 
-ENTITY_ID = f"sensor.{DEVICE_ID_PRIMARY.lower()}_electric_current"
-ESTIMATED_TIME_ENTITY_ID = f"sensor.{DEVICE_ID_PRIMARY.lower()}_estimated_target_time"
-AVAILABLE_SHOWERS_ENTITY_ID = (
+ENTITY_ID = "sensor.master_boiler_electric_current"
+ESTIMATED_TIME_ENTITY_ID = "sensor.master_boiler_estimated_target_time"
+AVAILABLE_SHOWERS_ENTITY_ID = "sensor.master_boiler_available_showers"
+
+ELECTRIC_CURRENT_UNIQUE_ID = f"sensor.{DEVICE_ID_PRIMARY.lower()}_electric_current"
+ESTIMATED_TIME_UNIQUE_ID = (
+    f"sensor.{DEVICE_ID_PRIMARY.lower()}_estimated_target_time"
+)
+AVAILABLE_SHOWERS_UNIQUE_ID = (
     f"sensor.{DEVICE_ID_PRIMARY.lower()}_{SENSOR_AVAILABLE_SHOWERS_SUFFIX}"
 )
 
@@ -60,7 +65,7 @@ async def test_sensor_created_when_energy_meter_enabled(
     entry = ent_reg.async_get(ENTITY_ID)
     assert entry is not None
     assert entry.domain == SENSOR_DOMAIN
-    assert entry.unique_id == f"sensor.{DEVICE_ID_PRIMARY.lower()}_electric_current"
+    assert entry.unique_id == ELECTRIC_CURRENT_UNIQUE_ID
 
     assert entry.device_id is not None
     device = dev_reg.async_get(entry.device_id)
@@ -100,12 +105,12 @@ async def test_sensor_not_created_when_not_energy_meter(
         est_entry = ent_reg.async_get(ESTIMATED_TIME_ENTITY_ID)
         assert est_entry is not None
         assert est_entry.domain == SENSOR_DOMAIN
-        assert est_entry.unique_id == ESTIMATED_TIME_ENTITY_ID
+        assert est_entry.unique_id == ESTIMATED_TIME_UNIQUE_ID
 
         showers_entry = ent_reg.async_get(AVAILABLE_SHOWERS_ENTITY_ID)
         assert showers_entry is not None
         assert showers_entry.domain == SENSOR_DOMAIN
-        assert showers_entry.unique_id == AVAILABLE_SHOWERS_ENTITY_ID
+        assert showers_entry.unique_id == AVAILABLE_SHOWERS_UNIQUE_ID
     finally:
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
@@ -117,7 +122,7 @@ async def test_sensor_updates_value_and_handles_unavailability(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """PowerSensor tracks coordinator energy updates and handles unavailability."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY, Power="ON", Energy=12.75
@@ -146,10 +151,8 @@ async def test_sensor_empty_data_and_missing_device_guards(
     init_integration: MockConfigEntry,
 ) -> None:
     """async_setup_entry and PowerSensor handle empty/missing coordinator data."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
-    sensor = PowerSensor(
-        hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
-    )
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    sensor = PowerSensor(coordinator=coordinator, device=DEVICE_ID_PRIMARY)
 
     none_data: Any = None
     coordinator.data = none_data
@@ -170,12 +173,12 @@ async def test_estimated_time_sensor_registration_and_updates(
     """EstimatedTimeSensor registers properly and tracks power, value, and failures."""
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     entry = ent_reg.async_get(ESTIMATED_TIME_ENTITY_ID)
     assert entry is not None
     assert entry.domain == SENSOR_DOMAIN
-    assert entry.unique_id == ESTIMATED_TIME_ENTITY_ID
+    assert entry.unique_id == ESTIMATED_TIME_UNIQUE_ID
 
     assert entry.device_id is not None
     device = dev_reg.async_get(entry.device_id)
@@ -252,9 +255,9 @@ async def test_estimated_time_sensor_missing_data_guards(
     init_integration: MockConfigEntry,
 ) -> None:
     """EstimatedTimeSensor handles None and missing-device coordinator data."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     sensor = EstimatedTimeSensor(
-        hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
+        coordinator=coordinator, device=DEVICE_ID_PRIMARY
     )
 
     none_data: Any = None
@@ -278,7 +281,7 @@ async def test_available_showers_sensor_registration_and_initial_state(
     entry = ent_reg.async_get(AVAILABLE_SHOWERS_ENTITY_ID)
     assert entry is not None
     assert entry.domain == SENSOR_DOMAIN
-    assert entry.unique_id == AVAILABLE_SHOWERS_ENTITY_ID
+    assert entry.unique_id == AVAILABLE_SHOWERS_UNIQUE_ID
 
     assert entry.device_id is not None
     device = dev_reg.async_get(entry.device_id)
@@ -294,8 +297,8 @@ async def test_available_showers_sensor_registration_and_initial_state(
     assert state.attributes["state_class"] == SensorStateClass.MEASUREMENT
     assert state.attributes["icon"] == SENSOR_AVAILABLE_SHOWERS_ICON
     assert state.attributes["friendly_name"] in {
-        SENSOR_AVAILABLE_SHOWERS_NAME,
-        f"{DEVICE_NICKNAME_PRIMARY} {SENSOR_AVAILABLE_SHOWERS_NAME}",
+        "Available showers",
+        f"{DEVICE_NICKNAME_PRIMARY} Available showers",
     }
 
 
@@ -305,7 +308,7 @@ async def test_available_showers_sensor_live_updates(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """AvailableShowersSensor formats exact, fractional, boundary, and >6 values."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     cases: list[tuple[dict[str, Any], str]] = [
         ({"Temperature": 44}, "2"),
@@ -341,7 +344,7 @@ async def test_available_showers_sensor_unavailability(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """AvailableShowersSensor becomes unavailable on invalid temp/table or failure."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     # Temperature None -> unavailable.
     fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Temperature=None)
@@ -406,7 +409,7 @@ async def test_available_showers_table_precomputed_and_cached(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """Coordinator pre-computes portion tables and caches unchanged payloads."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     initial_table = coordinator.get_shower_portion_table(DEVICE_ID_PRIMARY)
     assert initial_table is not None
@@ -439,9 +442,9 @@ async def test_available_showers_sensor_missing_data_guards(
     init_integration: MockConfigEntry,
 ) -> None:
     """AvailableShowersSensor handles None, empty, and failed coordinator states."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     sensor = AvailableShowersSensor(
-        hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
+        coordinator=coordinator, device=DEVICE_ID_PRIMARY
     )
 
     coordinator.last_update_success = False
