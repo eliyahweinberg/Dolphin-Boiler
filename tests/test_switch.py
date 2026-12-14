@@ -53,7 +53,9 @@ from custom_components.dolphin_boiler.const import (
     ATTR_TIME,
     ATTR_TRIGGER_THRESHOLD,
     CONF_ENABLE_NATIVE_API,
+    CONF_ENABLE_SCHEDULE_LABEL,
     CONF_PASSWORD,
+    CONF_SCHEDULE_LABEL_NAME,
     CONF_USERNAME,
     DOMAIN,
     FIXED_SCHEDULE_UNIQUE_ID_MARKER,
@@ -467,13 +469,17 @@ async def _setup_native_entry(
     *,
     settings: dict[str, Any] | None = None,
     fixed_timers: list[dict[str, Any]] | None = None,
+    extra_options: dict[str, Any] | None = None,
 ) -> MockConfigEntry:
+    options: dict[str, Any] = {CONF_ENABLE_NATIVE_API: True}
+    if extra_options:
+        options.update(extra_options)
     entry = MockConfigEntry(
         domain=DOMAIN,
         title=TEST_USERNAME,
         unique_id=TEST_USERNAME.lower(),
         data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
-        options={CONF_ENABLE_NATIVE_API: True},
+        options=options,
         entry_id="dolphin_native_switch_test",
     )
     entry.add_to_hass(hass)
@@ -1659,25 +1665,108 @@ async def test_fixed_and_regular_entity_registry_pruning_on_startup_and_mode_swi
         await hass.async_block_till_done()
 
 
-async def test_schedule_label_assigned_to_regular_and_dynamic_timers_only(
+@pytest.mark.parametrize("label_option", [None, False])
+async def test_schedule_label_not_created_or_assigned_by_default(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
+    label_option: bool | None,
 ) -> None:
-    """Regular/dynamic TimerSwitch gets schedule label; other switches do not."""
+    """Default behavior creates and assigns no HA label."""
+    extra_options: dict[str, Any] = {}
+    if label_option is not None:
+        extra_options[CONF_ENABLE_SCHEDULE_LABEL] = label_option
+
     entry = await _setup_native_entry(
         hass,
         fake_dolphin_cloud,
         [_timer_payload("101")],
         settings={"isFixedTemperatureEnabled": "0"},
+        fixed_timers=[_fixed_timer_payload("201")],
+        extra_options=extra_options,
     )
     try:
         coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
         ent_reg = er.async_get(hass)
         label_reg = lr.async_get(hass)
 
-        label_entry = label_reg.async_get_label_by_name(SCHEDULE_LABEL_NAME)
+        assert list(label_reg.async_list_labels()) == []
+        reg_101 = ent_reg.async_get(_timer_entity_id("101"))
+        assert reg_101 is not None
+        assert reg_101.labels == set()
+
+        # Dynamically added regular timer also gets no label.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _timer_payload("101"),
+                        _timer_payload("102", label="Dynamic"),
+                    ]
+                ),
+            ),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert list(label_reg.async_list_labels()) == []
+        reg_102 = ent_reg.async_get(_timer_entity_id("102"))
+        assert reg_102 is not None
+        assert reg_102.labels == set()
+
+        # Fixed-temperature timer also gets no label.
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert list(label_reg.async_list_labels()) == []
+        fixed_201 = ent_reg.async_get(_fixed_timer_entity_id("201"))
+        assert fixed_201 is not None
+        assert fixed_201.labels == set()
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("extra_options", "expected_label_name"),
+    [
+        ({CONF_ENABLE_SCHEDULE_LABEL: True}, SCHEDULE_LABEL_NAME),
+        (
+            {
+                CONF_ENABLE_SCHEDULE_LABEL: True,
+                CONF_SCHEDULE_LABEL_NAME: "  Custom Boiler Label  ",
+            },
+            "Custom Boiler Label",
+        ),
+    ],
+)
+async def test_schedule_label_assigned_to_regular_and_dynamic_timers_only(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    extra_options: dict[str, Any],
+    expected_label_name: str,
+) -> None:
+    """Regular/dynamic TimerSwitch gets configured schedule label; others do not."""
+    entry = await _setup_native_entry(
+        hass,
+        fake_dolphin_cloud,
+        [_timer_payload("101")],
+        settings={"isFixedTemperatureEnabled": "0"},
+        extra_options=extra_options,
+    )
+    try:
+        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        ent_reg = er.async_get(hass)
+        label_reg = lr.async_get(hass)
+
+        label_entry = label_reg.async_get_label_by_name(expected_label_name)
         assert label_entry is not None
-        assert label_entry.name == SCHEDULE_LABEL_NAME
+        assert label_entry.name == expected_label_name
         assert label_entry.icon == SCHEDULE_LABEL_ICON
 
         timer_entry = ent_reg.async_get(_timer_entity_id("101"))
@@ -1742,7 +1831,10 @@ async def test_schedule_label_assigned_to_fixed_timers_and_preserves_existing(
         title=TEST_USERNAME,
         unique_id=TEST_USERNAME.lower(),
         data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
-        options={CONF_ENABLE_NATIVE_API: True},
+        options={
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+        },
         entry_id="dolphin_fixed_label_preserve_test",
     )
     entry.add_to_hass(hass)
@@ -1797,6 +1889,100 @@ async def test_schedule_label_assigned_to_fixed_timers_and_preserves_existing(
             existing_schedule_label.label_id,
         }
         assert existing_schedule_label.label_id in fixed_202.labels
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_schedule_label_rename_and_disable_end_to_end_via_options_flow(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Renaming or disabling schedule label reloads entry and updates timers."""
+    entry = await _setup_native_entry(
+        hass,
+        fake_dolphin_cloud,
+        [_timer_payload("101")],
+        settings={"isFixedTemperatureEnabled": "0"},
+        extra_options={
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+            CONF_SCHEDULE_LABEL_NAME: "Initial Schedules",
+        },
+    )
+    try:
+        ent_reg = er.async_get(hass)
+        label_reg = lr.async_get(hass)
+
+        initial_label = label_reg.async_get_label_by_name("Initial Schedules")
+        assert initial_label is not None
+        user_label = label_reg.async_create("User Keep")
+
+        timer_id = _timer_entity_id("101")
+        timer_entry = ent_reg.async_get(timer_id)
+        assert timer_entry is not None
+        ent_reg.async_update_entity(
+            timer_id,
+            labels=timer_entry.labels | {user_label.label_id},
+        )
+        timer_entry = ent_reg.async_get(timer_id)
+        assert timer_entry is not None
+        assert timer_entry.labels == {
+            initial_label.label_id,
+            user_label.label_id,
+        }
+
+        # Rename schedule label via OptionsFlow -> reloads entry & reassigns label.
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        settings = await hass.config_entries.options.async_configure(
+            menu["flow_id"],
+            user_input={"next_step_id": "settings"},
+        )
+        label_step = await hass.config_entries.options.async_configure(
+            settings["flow_id"],
+            user_input={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: True,
+            },
+        )
+        await hass.config_entries.options.async_configure(
+            label_step["flow_id"],
+            user_input={CONF_SCHEDULE_LABEL_NAME: "Renamed Schedules"},
+        )
+        await hass.async_block_till_done()
+
+        assert label_reg.async_get_label_by_name("Initial Schedules") is not None
+        renamed_label = label_reg.async_get_label_by_name("Renamed Schedules")
+        assert renamed_label is not None
+        assert renamed_label.icon == SCHEDULE_LABEL_ICON
+        timer_entry = ent_reg.async_get(timer_id)
+        assert timer_entry is not None
+        assert timer_entry.labels == {
+            renamed_label.label_id,
+            user_label.label_id,
+        }
+        mode_entry = ent_reg.async_get(_mode_entity_id())
+        assert mode_entry is not None
+        assert renamed_label.label_id not in mode_entry.labels
+
+        # Disable schedule label via OptionsFlow -> reloads entry & removes label.
+        menu2 = await hass.config_entries.options.async_init(entry.entry_id)
+        settings2 = await hass.config_entries.options.async_configure(
+            menu2["flow_id"],
+            user_input={"next_step_id": "settings"},
+        )
+        await hass.config_entries.options.async_configure(
+            settings2["flow_id"],
+            user_input={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: False,
+            },
+        )
+        await hass.async_block_till_done()
+
+        assert label_reg.async_get_label_by_name("Renamed Schedules") is not None
+        timer_entry = ent_reg.async_get(timer_id)
+        assert timer_entry is not None
+        assert timer_entry.labels == {user_label.label_id}
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()

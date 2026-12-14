@@ -9,6 +9,8 @@ DEFAULT_DEVICE_NAME = "Dolphin"
 CONF_USERNAME = "Username"
 CONF_PASSWORD = "Password"
 CONF_ENABLE_NATIVE_API = "enable_native_api"
+CONF_ENABLE_SCHEDULE_LABEL = "enable_schedule_label"
+CONF_SCHEDULE_LABEL_NAME = "schedule_label_name"
 
 UPDATE_INTERVAL = timedelta(seconds=30)
 PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.WATER_HEATER]

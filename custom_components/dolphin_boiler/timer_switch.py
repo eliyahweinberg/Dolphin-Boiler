@@ -32,7 +32,6 @@ from .const import (
     FIXED_SCHEDULE_UNIQUE_ID_MARKER,
     FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
     SCHEDULE_LABEL_ICON,
-    SCHEDULE_LABEL_NAME,
     SCHEDULE_UNIQUE_ID_MARKER,
     TIMER_UNIQUE_ID_MARKERS,
 )
@@ -154,9 +153,14 @@ class BaseTimerSwitch[TimerT: BaseTimer](
         self._attr_device_info = build_device_info(coordinator, device)
 
     async def async_added_to_hass(self) -> None:
-        """Register entity and assign the Dolphin Boiler Schedule HA label."""
+        """Register entity and optionally assign the configured HA schedule label."""
         await super().async_added_to_hass()
-        _ensure_schedule_label(self.hass, self.entity_id)
+        if self.coordinator.schedule_label_enabled:
+            _ensure_schedule_label(
+                self.hass,
+                self.entity_id,
+                self.coordinator.schedule_label_name,
+            )
 
     @property
     def name(self) -> str:
@@ -414,18 +418,26 @@ def _iter_device_timer_specs(
     )
 
 
-def _ensure_schedule_label(hass: HomeAssistant, entity_id: str) -> None:
-    """Assign the schedule HA label to a timer entity, creating it if missing."""
+def _ensure_schedule_label(
+    hass: HomeAssistant,
+    entity_id: str,
+    label_name: str,
+) -> None:
+    """Assign a schedule HA label to a timer entity, creating it if missing."""
+    cleaned_name = label_name.strip()
+    if not cleaned_name:
+        return
+
     ent_reg = er.async_get(hass)
     ent_entry = ent_reg.async_get(entity_id)
     if ent_entry is None:
         return
 
     label_reg = lr.async_get(hass)
-    label_entry = label_reg.async_get_label_by_name(SCHEDULE_LABEL_NAME)
+    label_entry = label_reg.async_get_label_by_name(cleaned_name)
     if label_entry is None:
         label_entry = label_reg.async_create(
-            SCHEDULE_LABEL_NAME,
+            cleaned_name,
             icon=SCHEDULE_LABEL_ICON,
         )
 
@@ -434,6 +446,38 @@ def _ensure_schedule_label(hass: HomeAssistant, entity_id: str) -> None:
             entity_id,
             labels=ent_entry.labels | {label_entry.label_id},
         )
+
+
+def remove_schedule_label_from_entry_timers(
+    hass: HomeAssistant,
+    entry_id: str,
+    label_name: str,
+) -> None:
+    """Remove a schedule HA label from an entry's timer switches."""
+    cleaned_name = label_name.strip()
+    if not cleaned_name:
+        return
+
+    label_reg = lr.async_get(hass)
+    label_entry = label_reg.async_get_label_by_name(cleaned_name)
+    if label_entry is None:
+        return
+
+    ent_reg = er.async_get(hass)
+    for ent_entry in list(er.async_entries_for_config_entry(ent_reg, entry_id)):
+        if (
+            ent_entry.domain == Platform.SWITCH
+            and not ent_entry.unique_id.endswith(FIXED_TEMP_SCHEDULE_MODE_SUFFIX)
+            and any(
+                marker in ent_entry.unique_id
+                for marker in TIMER_UNIQUE_ID_MARKERS
+            )
+            and label_entry.label_id in ent_entry.labels
+        ):
+            ent_reg.async_update_entity(
+                ent_entry.entity_id,
+                labels=ent_entry.labels - {label_entry.label_id},
+            )
 
 
 def _remove_timer_entity(

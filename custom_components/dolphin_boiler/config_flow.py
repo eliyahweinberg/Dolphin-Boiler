@@ -19,9 +19,12 @@ from .const import (
     ATTR_DEVICE_NAME,
     ATTR_SCHEDULE_ID,
     CONF_ENABLE_NATIVE_API,
+    CONF_ENABLE_SCHEDULE_LABEL,
     CONF_PASSWORD,
+    CONF_SCHEDULE_LABEL_NAME,
     CONF_USERNAME,
     DOMAIN,
+    SCHEDULE_LABEL_NAME,
 )
 from .coordinator import UpdateCoordinator
 from .schedules import (
@@ -29,15 +32,22 @@ from .schedules import (
     REGULAR_SCHEDULE,
     BaseScheduleHandler,
     build_device_select_schema,
+    build_schedule_label_option_schema,
+    build_schedule_label_schema,
     build_timer_select_schema,
     collect_timer_choices,
     get_schedule_handler,
+    parse_schedule_label_input,
+    resolve_schedule_label_name,
     resolve_timer_choice,
 )
+from .timer_switch import remove_schedule_label_from_entry_timers
 
 _LOGGER = logging.getLogger(__name__)
 
 _STEP_USER = "user"
+_STEP_SCHEDULE_LABEL_OPTION = "schedule_label_option"
+_STEP_SCHEDULE_LABEL = "schedule_label"
 _STEP_INIT = "init"
 _STEP_SETTINGS = "settings"
 _STEP_SELECT_SCHEDULE_DEVICE: Final = "select_schedule_device"
@@ -68,6 +78,18 @@ def is_native_api_enabled(entry: config_entries.ConfigEntry) -> bool:
     )
 
 
+def is_schedule_label_enabled(entry: config_entries.ConfigEntry) -> bool:
+    """Return whether automatic HA schedule label assignment is enabled."""
+    return is_native_api_enabled(entry) and bool(
+        entry.options.get(CONF_ENABLE_SCHEDULE_LABEL, False)
+    )
+
+
+def get_schedule_label_name(entry: config_entries.ConfigEntry) -> str:
+    """Return the configured HA schedule label name, or the default."""
+    return resolve_schedule_label_name(entry.options)
+
+
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for dolphin."""
 
@@ -76,6 +98,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize."""
         self._errors: dict[str, str] = {}
+        self._pending_username: str = ""
+        self._pending_password: str = ""
 
     @staticmethod
     @callback
@@ -90,6 +114,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
         self._errors = {}
+        self._pending_username = ""
+        self._pending_password = ""
 
         if user_input is not None:
             username = str(user_input[CONF_USERNAME]).strip()
@@ -104,13 +130,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._errors[_ERROR_FIELD_BASE] = _ERROR_AUTH
                 return await self._show_config_form(user_input)
 
-            if enable_native_api and not await _test_native_credentials(
-                self.hass,
-                username,
-                password,
-            ):
-                self._errors[_ERROR_FIELD_BASE] = _ERROR_NATIVE_AUTH
-                return await self._show_config_form(user_input)
+            if enable_native_api:
+                if not await _test_native_credentials(
+                    self.hass,
+                    username,
+                    password,
+                ):
+                    self._errors[_ERROR_FIELD_BASE] = _ERROR_NATIVE_AUTH
+                    return await self._show_config_form(user_input)
+                self._pending_username = username
+                self._pending_password = password
+                return await self.async_step_schedule_label_option()
 
             return self.async_create_entry(
                 title=username,
@@ -118,10 +148,75 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_USERNAME: username,
                     CONF_PASSWORD: password,
                 },
-                options={CONF_ENABLE_NATIVE_API: enable_native_api},
+                options={CONF_ENABLE_NATIVE_API: False},
             )
 
         return await self._show_config_form()
+
+    def _consume_pending_credentials(self) -> tuple[str, str]:
+        """Return and clear pending credentials stored across setup steps."""
+        username, password = self._pending_username, self._pending_password
+        self._pending_username = ""
+        self._pending_password = ""
+        return username, password
+
+    async def async_step_schedule_label_option(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Ask whether to assign a Home Assistant label to schedule switches."""
+        if user_input is not None:
+            if not bool(user_input.get(CONF_ENABLE_SCHEDULE_LABEL, False)):
+                username, password = self._consume_pending_credentials()
+                return self.async_create_entry(
+                    title=username,
+                    data={
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: password,
+                    },
+                    options={
+                        CONF_ENABLE_NATIVE_API: True,
+                        CONF_ENABLE_SCHEDULE_LABEL: False,
+                    },
+                )
+            return await self.async_step_schedule_label()
+
+        return self.async_show_form(
+            step_id=_STEP_SCHEDULE_LABEL_OPTION,
+            data_schema=cast(Any, build_schedule_label_option_schema()),
+        )
+
+    async def async_step_schedule_label(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Configure the Home Assistant label name for schedule switches."""
+        errors: dict[str, str] = {}
+        default_label = SCHEDULE_LABEL_NAME
+
+        if user_input is not None:
+            label_name, raw_label, errors = parse_schedule_label_input(user_input)
+            default_label = raw_label
+            if not errors:
+                username, password = self._consume_pending_credentials()
+                return self.async_create_entry(
+                    title=username,
+                    data={
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: password,
+                    },
+                    options={
+                        CONF_ENABLE_NATIVE_API: True,
+                        CONF_ENABLE_SCHEDULE_LABEL: True,
+                        CONF_SCHEDULE_LABEL_NAME: label_name,
+                    },
+                )
+
+        return self.async_show_form(
+            step_id=_STEP_SCHEDULE_LABEL,
+            data_schema=cast(Any, build_schedule_label_schema(default_label)),
+            errors=errors,
+        )
 
     async def _show_config_form(
         self,
@@ -202,34 +297,138 @@ class DolphinOptionsFlow(config_entries.OptionsFlow):
     ) -> ConfigFlowResult:
         """Manage general integration settings."""
         errors: dict[str, str] = {}
-        default_enabled = is_native_api_enabled(self.config_entry)
+        currently_native = is_native_api_enabled(self.config_entry)
+        currently_label_enabled = is_schedule_label_enabled(self.config_entry)
+        default_enabled = currently_native
+        default_label_enabled = currently_label_enabled
 
         if user_input is not None:
-            enable_native_api = bool(
-                user_input.get(CONF_ENABLE_NATIVE_API, False)
+            default_enabled = bool(user_input.get(CONF_ENABLE_NATIVE_API, False))
+            default_label_enabled = bool(
+                user_input.get(CONF_ENABLE_SCHEDULE_LABEL, False)
             )
-            default_enabled = enable_native_api
-            if (
-                not enable_native_api
-                or await self._async_validate_stored_native_credentials()
-            ):
-                return self.async_create_entry(
-                    title="",
-                    data={CONF_ENABLE_NATIVE_API: enable_native_api},
-                )
+            result = await self._async_handle_settings_submit(
+                enable_native_api=default_enabled,
+                enable_schedule_label=default_label_enabled,
+                currently_native=currently_native,
+                currently_label_enabled=currently_label_enabled,
+            )
+            if result is not None:
+                return result
             errors[_ERROR_FIELD_BASE] = _ERROR_NATIVE_AUTH
 
-        schema = vol.Schema(
-            {
+        schema_fields: dict[Any, Any] = {
+            vol.Optional(
+                CONF_ENABLE_NATIVE_API,
+                default=default_enabled,
+            ): bool,
+        }
+        if currently_native:
+            schema_fields[
                 vol.Optional(
-                    CONF_ENABLE_NATIVE_API,
-                    default=default_enabled,
-                ): bool
-            }
-        )
+                    CONF_ENABLE_SCHEDULE_LABEL,
+                    default=default_label_enabled,
+                )
+            ] = bool
+
         return self.async_show_form(
             step_id=_STEP_SETTINGS,
-            data_schema=cast(Any, schema),
+            data_schema=cast(Any, vol.Schema(schema_fields)),
+            errors=errors,
+        )
+
+    async def _async_handle_settings_submit(
+        self,
+        *,
+        enable_native_api: bool,
+        enable_schedule_label: bool,
+        currently_native: bool,
+        currently_label_enabled: bool,
+    ) -> ConfigFlowResult | None:
+        """Process settings submission; return None if native credential check fails."""
+        if not enable_native_api:
+            return self.async_create_entry(
+                title="",
+                data={
+                    CONF_ENABLE_NATIVE_API: False,
+                    CONF_ENABLE_SCHEDULE_LABEL: False,
+                },
+            )
+
+        if not await self._async_validate_stored_native_credentials():
+            return None
+        if not currently_native:
+            return await self.async_step_schedule_label_option()
+        if enable_schedule_label:
+            return await self.async_step_schedule_label()
+
+        if currently_label_enabled:
+            remove_schedule_label_from_entry_timers(
+                self.hass,
+                self.config_entry.entry_id,
+                get_schedule_label_name(self.config_entry),
+            )
+        return self.async_create_entry(
+            title="",
+            data={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: False,
+            },
+        )
+
+    async def async_step_schedule_label_option(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Ask whether to assign a Home Assistant label to schedule switches."""
+        if user_input is not None:
+            if not bool(user_input.get(CONF_ENABLE_SCHEDULE_LABEL, False)):
+                return self.async_create_entry(
+                    title="",
+                    data={
+                        CONF_ENABLE_NATIVE_API: True,
+                        CONF_ENABLE_SCHEDULE_LABEL: False,
+                    },
+                )
+            return await self.async_step_schedule_label()
+
+        return self.async_show_form(
+            step_id=_STEP_SCHEDULE_LABEL_OPTION,
+            data_schema=cast(Any, build_schedule_label_option_schema()),
+        )
+
+    async def async_step_schedule_label(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Configure the Home Assistant label name for schedule switches."""
+        errors: dict[str, str] = {}
+        default_label = get_schedule_label_name(self.config_entry)
+
+        if user_input is not None:
+            label_name, raw_label, errors = parse_schedule_label_input(user_input)
+            default_label = raw_label
+            if not errors:
+                if is_schedule_label_enabled(self.config_entry):
+                    old_label = get_schedule_label_name(self.config_entry)
+                    if old_label != label_name:
+                        remove_schedule_label_from_entry_timers(
+                            self.hass,
+                            self.config_entry.entry_id,
+                            old_label,
+                        )
+                return self.async_create_entry(
+                    title="",
+                    data={
+                        CONF_ENABLE_NATIVE_API: True,
+                        CONF_ENABLE_SCHEDULE_LABEL: True,
+                        CONF_SCHEDULE_LABEL_NAME: label_name,
+                    },
+                )
+
+        return self.async_show_form(
+            step_id=_STEP_SCHEDULE_LABEL,
+            data_schema=cast(Any, build_schedule_label_schema(default_label)),
             errors=errors,
         )
 

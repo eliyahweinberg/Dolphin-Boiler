@@ -11,8 +11,14 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .API.dolphin import Device, Dolphin, User
 from .API.dolphin_native import DolphinNative
 from .API.models import parse_bool_flag
-from .const import DEFAULT_DEVICE_NAME, DOMAIN, MANUFACTURER, UPDATE_INTERVAL
-from .schedules import get_schedule_handler
+from .const import (
+    CONF_ENABLE_SCHEDULE_LABEL,
+    DEFAULT_DEVICE_NAME,
+    DOMAIN,
+    MANUFACTURER,
+    UPDATE_INTERVAL,
+)
+from .schedules import get_schedule_handler, resolve_schedule_label_name
 from .shower_counter import (
     ShowerPortionTable,
     build_shower_portion_table,
@@ -54,6 +60,22 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     def native_api_enabled(self) -> bool:
         """Return whether the optional native mobile API is enabled."""
         return self.native_api is not None
+
+    @property
+    def schedule_label_enabled(self) -> bool:
+        """Return whether automatic HA schedule label assignment is enabled."""
+        return (
+            self.native_api_enabled
+            and self.config_entry is not None
+            and bool(self.config_entry.options.get(CONF_ENABLE_SCHEDULE_LABEL, False))
+        )
+
+    @property
+    def schedule_label_name(self) -> str:
+        """Return the configured HA label name for schedule switches."""
+        return resolve_schedule_label_name(
+            self.config_entry.options if self.config_entry is not None else None
+        )
 
     def get_device_name(self, device: str) -> str:
         """Return the configured nickname for a device, or 'Dolphin'."""

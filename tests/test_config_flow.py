@@ -11,8 +11,11 @@ import aiohttp
 import pytest
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -31,8 +34,11 @@ from custom_components.dolphin_boiler.API.timer_api import (
     RegularTimerApi,
 )
 from custom_components.dolphin_boiler.config_flow import (
+    ConfigFlow,
     DolphinOptionsFlow,
+    get_schedule_label_name,
     is_native_api_enabled,
+    is_schedule_label_enabled,
 )
 from custom_components.dolphin_boiler.const import (
     ATTR_BEGIN_TIME,
@@ -49,9 +55,15 @@ from custom_components.dolphin_boiler.const import (
     ATTR_TIME,
     ATTR_TRIGGER_THRESHOLD,
     CONF_ENABLE_NATIVE_API,
+    CONF_ENABLE_SCHEDULE_LABEL,
     CONF_PASSWORD,
+    CONF_SCHEDULE_LABEL_NAME,
     CONF_USERNAME,
     DOMAIN,
+    FIXED_SCHEDULE_UNIQUE_ID_MARKER,
+    FIXED_TEMP_SCHEDULE_MODE_SUFFIX,
+    SCHEDULE_LABEL_NAME,
+    SCHEDULE_UNIQUE_ID_MARKER,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from custom_components.dolphin_boiler.schedules.fixed import FIXED_SCHEDULE
@@ -319,13 +331,24 @@ class TestConfigFlow:
             init_result = await hass.config_entries.flow.async_init(
                 DOMAIN, context={"source": config_entries.SOURCE_USER}
             )
-            result = await hass.config_entries.flow.async_configure(
+            step1_result = await hass.config_entries.flow.async_configure(
                 init_result["flow_id"],
                 user_input={
                     CONF_USERNAME: f"  {TEST_USERNAME}  ",
                     CONF_PASSWORD: TEST_PASSWORD,
                     CONF_ENABLE_NATIVE_API: True,
                 },
+            )
+            assert step1_result["type"] is FlowResultType.FORM
+            assert step1_result["step_id"] == "schedule_label_option"
+            assert step1_result["data_schema"] is not None
+            assert _schema_defaults(step1_result["data_schema"]) == {
+                CONF_ENABLE_SCHEDULE_LABEL: False,
+            }
+
+            result = await hass.config_entries.flow.async_configure(
+                step1_result["flow_id"],
+                user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
             )
             await hass.async_block_till_done()
 
@@ -335,10 +358,14 @@ class TestConfigFlow:
             CONF_USERNAME: TEST_USERNAME,
             CONF_PASSWORD: TEST_PASSWORD,
         }
-        assert result["options"] == {CONF_ENABLE_NATIVE_API: True}
+        assert result["options"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
         entry = result["result"]
         assert entry is not None
         assert is_native_api_enabled(entry) is True
+        assert is_schedule_label_enabled(entry) is False
         mock_setup.assert_awaited_once()
 
         login_calls = fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)
@@ -382,7 +409,7 @@ class TestConfigFlow:
             }
 
             fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
-            recovered_result = await hass.config_entries.flow.async_configure(
+            option_result = await hass.config_entries.flow.async_configure(
                 failed_result["flow_id"],
                 user_input={
                     CONF_USERNAME: TEST_USERNAME,
@@ -390,10 +417,24 @@ class TestConfigFlow:
                     CONF_ENABLE_NATIVE_API: True,
                 },
             )
+            assert option_result["type"] is FlowResultType.FORM
+            assert option_result["step_id"] == "schedule_label_option"
+            assert option_result["data_schema"] is not None
+            assert _schema_defaults(option_result["data_schema"]) == {
+                CONF_ENABLE_SCHEDULE_LABEL: False,
+            }
+
+            recovered_result = await hass.config_entries.flow.async_configure(
+                option_result["flow_id"],
+                user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
+            )
             await hass.async_block_till_done()
 
         assert recovered_result["type"] is FlowResultType.CREATE_ENTRY
-        assert recovered_result["options"] == {CONF_ENABLE_NATIVE_API: True}
+        assert recovered_result["options"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
 
     async def test_user_flow_ha_auth_failure_skips_native_login(
         self,
@@ -425,6 +466,167 @@ class TestConfigFlow:
         assert _schema_defaults(schema)[CONF_ENABLE_NATIVE_API] is True
         mock_native_login.assert_not_awaited()
         assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
+
+    @pytest.mark.parametrize(
+        ("submitted_name", "expected_name"),
+        [
+            (SCHEDULE_LABEL_NAME, SCHEDULE_LABEL_NAME),
+            ("  Boiler Timers  ", "Boiler Timers"),
+        ],
+    )
+    async def test_user_flow_with_schedule_label_enabled(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        submitted_name: str,
+        expected_name: str,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ):
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
+            option_result = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                    CONF_ENABLE_NATIVE_API: True,
+                },
+            )
+            assert option_result["type"] is FlowResultType.FORM
+            assert option_result["step_id"] == "schedule_label_option"
+
+            label_form = await hass.config_entries.flow.async_configure(
+                option_result["flow_id"],
+                user_input={CONF_ENABLE_SCHEDULE_LABEL: True},
+            )
+            assert label_form["type"] is FlowResultType.FORM
+            assert label_form["step_id"] == "schedule_label"
+            assert label_form["errors"] == {}
+            assert label_form["data_schema"] is not None
+            assert _schema_defaults(label_form["data_schema"]) == {
+                CONF_SCHEDULE_LABEL_NAME: SCHEDULE_LABEL_NAME,
+            }
+
+            result = await hass.config_entries.flow.async_configure(
+                label_form["flow_id"],
+                user_input={CONF_SCHEDULE_LABEL_NAME: submitted_name},
+            )
+            await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["options"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+            CONF_SCHEDULE_LABEL_NAME: expected_name,
+        }
+        entry = result["result"]
+        assert entry is not None
+        assert is_schedule_label_enabled(entry) is True
+        assert get_schedule_label_name(entry) == expected_name
+
+    async def test_user_flow_blank_schedule_label_shows_error_and_recovers(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ):
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN, context={"source": config_entries.SOURCE_USER}
+            )
+            option_result = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                    CONF_ENABLE_NATIVE_API: True,
+                },
+            )
+            label_form = await hass.config_entries.flow.async_configure(
+                option_result["flow_id"],
+                user_input={CONF_ENABLE_SCHEDULE_LABEL: True},
+            )
+            failed = await hass.config_entries.flow.async_configure(
+                label_form["flow_id"],
+                user_input={CONF_SCHEDULE_LABEL_NAME: "   "},
+            )
+
+            assert failed["type"] is FlowResultType.FORM
+            assert failed["step_id"] == "schedule_label"
+            assert failed["errors"] == {
+                CONF_SCHEDULE_LABEL_NAME: "schedule_label_required",
+            }
+            assert failed["data_schema"] is not None
+            assert _schema_defaults(failed["data_schema"]) == {
+                CONF_SCHEDULE_LABEL_NAME: "   ",
+            }
+
+            recovered = await hass.config_entries.flow.async_configure(
+                failed["flow_id"],
+                user_input={CONF_SCHEDULE_LABEL_NAME: "Recovered Label"},
+            )
+            await hass.async_block_till_done()
+
+        assert recovered["type"] is FlowResultType.CREATE_ENTRY
+        assert recovered["options"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+            CONF_SCHEDULE_LABEL_NAME: "Recovered Label",
+        }
+
+    @pytest.mark.parametrize("enable_schedule_label", [False, True])
+    async def test_user_flow_clears_pending_credentials_after_entry_creation(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        enable_schedule_label: bool,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        flow = ConfigFlow()
+        flow.hass = hass
+        flow.context = {"source": config_entries.SOURCE_USER}
+
+        option_result = await flow.async_step_user(
+            {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: TEST_PASSWORD,
+                CONF_ENABLE_NATIVE_API: True,
+            }
+        )
+        assert option_result["type"] is FlowResultType.FORM
+        assert option_result["step_id"] == "schedule_label_option"
+        assert flow._pending_username == TEST_USERNAME
+        assert flow._pending_password == TEST_PASSWORD
+
+        next_result = await flow.async_step_schedule_label_option(
+            {CONF_ENABLE_SCHEDULE_LABEL: enable_schedule_label}
+        )
+        if enable_schedule_label:
+            assert next_result["type"] is FlowResultType.FORM
+            assert next_result["step_id"] == "schedule_label"
+            final_result = await flow.async_step_schedule_label(
+                {CONF_SCHEDULE_LABEL_NAME: "Boiler Schedules"}
+            )
+        else:
+            final_result = next_result
+
+        assert final_result["type"] is FlowResultType.CREATE_ENTRY
+        assert final_result["data"] == {
+            CONF_USERNAME: TEST_USERNAME,
+            CONF_PASSWORD: TEST_PASSWORD,
+        }
+        assert flow._pending_username == ""
+        assert flow._pending_password == ""
 
 
 @pytest.mark.parametrize(
@@ -475,6 +677,80 @@ def test_is_native_api_enabled(
     assert is_native_api_enabled(entry) is expected
 
 
+@pytest.mark.parametrize(
+    ("data", "options", "expected"),
+    [
+        (
+            {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_ENABLE_NATIVE_API: False, CONF_ENABLE_SCHEDULE_LABEL: True},
+            False,
+        ),
+        (
+            {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_ENABLE_NATIVE_API: True},
+            False,
+        ),
+        (
+            {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_ENABLE_NATIVE_API: True, CONF_ENABLE_SCHEDULE_LABEL: False},
+            False,
+        ),
+        (
+            {CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            {CONF_ENABLE_NATIVE_API: True, CONF_ENABLE_SCHEDULE_LABEL: True},
+            True,
+        ),
+        (
+            {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: TEST_PASSWORD,
+                CONF_ENABLE_NATIVE_API: True,
+            },
+            {CONF_ENABLE_SCHEDULE_LABEL: True},
+            True,
+        ),
+    ],
+)
+def test_is_schedule_label_enabled(
+    data: dict[str, Any],
+    options: dict[str, Any],
+    expected: bool,
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=TEST_USERNAME,
+        unique_id=TEST_USERNAME.lower(),
+        data=data,
+        options=options,
+    )
+    assert is_schedule_label_enabled(entry) is expected
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, SCHEDULE_LABEL_NAME),
+        ({CONF_SCHEDULE_LABEL_NAME: None}, SCHEDULE_LABEL_NAME),
+        ({CONF_SCHEDULE_LABEL_NAME: 123}, SCHEDULE_LABEL_NAME),
+        ({CONF_SCHEDULE_LABEL_NAME: ""}, SCHEDULE_LABEL_NAME),
+        ({CONF_SCHEDULE_LABEL_NAME: "   "}, SCHEDULE_LABEL_NAME),
+        ({CONF_SCHEDULE_LABEL_NAME: "  My Timers  "}, "My Timers"),
+    ],
+)
+def test_get_schedule_label_name(
+    options: dict[str, Any],
+    expected: str,
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=TEST_USERNAME,
+        unique_id=TEST_USERNAME.lower(),
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options=options,
+    )
+    assert get_schedule_label_name(entry) == expected
+
+
 class TestOptionsFlow:
     """Tests for DolphinOptionsFlow."""
 
@@ -500,7 +776,10 @@ class TestOptionsFlow:
         assert result["errors"] == {}
         schema = result["data_schema"]
         assert schema is not None
-        assert _schema_defaults(schema) == {CONF_ENABLE_NATIVE_API: initial_enabled}
+        expected_defaults: dict[Any, Any] = {CONF_ENABLE_NATIVE_API: initial_enabled}
+        if initial_enabled:
+            expected_defaults[CONF_ENABLE_SCHEDULE_LABEL] = False
+        assert _schema_defaults(schema) == expected_defaults
 
     async def test_options_flow_enable_native_api_success(
         self,
@@ -515,16 +794,34 @@ class TestOptionsFlow:
         init_result = await hass.config_entries.options.async_init(
             mock_config_entry.entry_id
         )
-        result = await hass.config_entries.options.async_configure(
+        option_result = await hass.config_entries.options.async_configure(
             init_result["flow_id"],
             user_input={CONF_ENABLE_NATIVE_API: True},
+        )
+        assert option_result["type"] is FlowResultType.FORM
+        assert option_result["step_id"] == "schedule_label_option"
+        assert option_result["data_schema"] is not None
+        assert _schema_defaults(option_result["data_schema"]) == {
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+
+        result = await hass.config_entries.options.async_configure(
+            option_result["flow_id"],
+            user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
         )
         await hass.async_block_till_done()
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["data"] == {CONF_ENABLE_NATIVE_API: True}
-        assert mock_config_entry.options == {CONF_ENABLE_NATIVE_API: True}
+        assert result["data"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+        assert mock_config_entry.options == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
         assert is_native_api_enabled(mock_config_entry) is True
+        assert is_schedule_label_enabled(mock_config_entry) is False
         assert not shared_session.closed
 
         login_calls = fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)
@@ -559,15 +856,28 @@ class TestOptionsFlow:
         assert is_native_api_enabled(mock_config_entry) is False
 
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
-        recovered_result = await hass.config_entries.options.async_configure(
+        option_result = await hass.config_entries.options.async_configure(
             failed_result["flow_id"],
             user_input={CONF_ENABLE_NATIVE_API: True},
+        )
+        assert option_result["type"] is FlowResultType.FORM
+        assert option_result["step_id"] == "schedule_label_option"
+
+        recovered_result = await hass.config_entries.options.async_configure(
+            option_result["flow_id"],
+            user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
         )
         await hass.async_block_till_done()
 
         assert recovered_result["type"] is FlowResultType.CREATE_ENTRY
-        assert recovered_result["data"] == {CONF_ENABLE_NATIVE_API: True}
-        assert mock_config_entry.options == {CONF_ENABLE_NATIVE_API: True}
+        assert recovered_result["data"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+        assert mock_config_entry.options == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
 
     async def test_options_flow_disable_native_api_skips_login(
         self,
@@ -596,8 +906,14 @@ class TestOptionsFlow:
             await hass.async_block_till_done()
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
-        assert result["data"] == {CONF_ENABLE_NATIVE_API: False}
-        assert entry.options == {CONF_ENABLE_NATIVE_API: False}
+        assert result["data"] == {
+            CONF_ENABLE_NATIVE_API: False,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+        assert entry.options == {
+            CONF_ENABLE_NATIVE_API: False,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
         assert is_native_api_enabled(entry) is False
         mock_native_login.assert_not_awaited()
         assert fake_dolphin_cloud.calls == []
@@ -645,6 +961,391 @@ class TestOptionsFlow:
         assert result["errors"] == {"base": "native_auth"}
         mock_native_login.assert_not_awaited()
         assert fake_dolphin_cloud.calls == []
+
+    async def test_options_flow_enable_native_and_schedule_label_with_default(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        mock_config_entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        init_result = await hass.config_entries.options.async_init(
+            mock_config_entry.entry_id
+        )
+        option_result = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={CONF_ENABLE_NATIVE_API: True},
+        )
+        assert option_result["type"] is FlowResultType.FORM
+        assert option_result["step_id"] == "schedule_label_option"
+        assert option_result["data_schema"] is not None
+        assert _schema_defaults(option_result["data_schema"]) == {
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+
+        label_form = await hass.config_entries.options.async_configure(
+            option_result["flow_id"],
+            user_input={CONF_ENABLE_SCHEDULE_LABEL: True},
+        )
+        assert label_form["type"] is FlowResultType.FORM
+        assert label_form["step_id"] == "schedule_label"
+        assert label_form["data_schema"] is not None
+        assert _schema_defaults(label_form["data_schema"]) == {
+            CONF_SCHEDULE_LABEL_NAME: SCHEDULE_LABEL_NAME,
+        }
+
+        result = await hass.config_entries.options.async_configure(
+            label_form["flow_id"],
+            user_input={CONF_SCHEDULE_LABEL_NAME: SCHEDULE_LABEL_NAME},
+        )
+        await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+            CONF_SCHEDULE_LABEL_NAME: SCHEDULE_LABEL_NAME,
+        }
+        assert mock_config_entry.options == result["data"]
+
+    async def test_options_flow_native_on_enable_schedule_label_custom(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert init_result["type"] is FlowResultType.FORM
+        assert init_result["step_id"] == "settings"
+        assert init_result["data_schema"] is not None
+        assert _schema_defaults(init_result["data_schema"]) == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+
+        label_form = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: True,
+            },
+        )
+        assert label_form["type"] is FlowResultType.FORM
+        assert label_form["step_id"] == "schedule_label"
+        assert label_form["data_schema"] is not None
+        assert _schema_defaults(label_form["data_schema"]) == {
+            CONF_SCHEDULE_LABEL_NAME: SCHEDULE_LABEL_NAME,
+        }
+
+        result = await hass.config_entries.options.async_configure(
+            label_form["flow_id"],
+            user_input={CONF_SCHEDULE_LABEL_NAME: "  Custom Schedules  "},
+        )
+        await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+            CONF_SCHEDULE_LABEL_NAME: "Custom Schedules",
+        }
+        assert entry.options == result["data"]
+
+    async def test_options_flow_rename_schedule_label_removes_old_label_from_timers(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: True,
+                CONF_SCHEDULE_LABEL_NAME: "Old Label",
+            },
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        ent_reg = er.async_get(hass)
+        label_reg = lr.async_get(hass)
+        old_label = label_reg.async_create("Old Label")
+        user_label = label_reg.async_create("User Keep")
+
+        regular_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001{SCHEDULE_UNIQUE_ID_MARKER}101",
+            config_entry=entry,
+        )
+        fixed_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201",
+            config_entry=entry,
+        )
+        mode_switch = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}",
+            config_entry=entry,
+        )
+        drop_switch = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001_drop1",
+            config_entry=entry,
+        )
+        for entity in (regular_timer, fixed_timer):
+            ent_reg.async_update_entity(
+                entity.entity_id,
+                labels={old_label.label_id, user_label.label_id},
+            )
+        for entity in (mode_switch, drop_switch):
+            ent_reg.async_update_entity(
+                entity.entity_id,
+                labels={old_label.label_id},
+            )
+
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert init_result["data_schema"] is not None
+        assert _schema_defaults(init_result["data_schema"]) == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+        }
+
+        label_form = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: True,
+            },
+        )
+        assert label_form["type"] is FlowResultType.FORM
+        assert label_form["step_id"] == "schedule_label"
+        assert label_form["data_schema"] is not None
+        assert _schema_defaults(label_form["data_schema"]) == {
+            CONF_SCHEDULE_LABEL_NAME: "Old Label",
+        }
+
+        result = await hass.config_entries.options.async_configure(
+            label_form["flow_id"],
+            user_input={CONF_SCHEDULE_LABEL_NAME: "  New Label  "},
+        )
+        await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+            CONF_SCHEDULE_LABEL_NAME: "New Label",
+        }
+        for entity_id, expected_labels in (
+            (regular_timer.entity_id, {user_label.label_id}),
+            (fixed_timer.entity_id, {user_label.label_id}),
+            (mode_switch.entity_id, {old_label.label_id}),
+            (drop_switch.entity_id, {old_label.label_id}),
+        ):
+            reg_entry = ent_reg.async_get(entity_id)
+            assert reg_entry is not None
+            assert reg_entry.labels == expected_labels
+        assert label_reg.async_get_label_by_name("Old Label") is not None
+
+    async def test_options_flow_disable_schedule_label_cleans_timers_only(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: True,
+                CONF_SCHEDULE_LABEL_NAME: "Boiler Timers",
+            },
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        ent_reg = er.async_get(hass)
+        label_reg = lr.async_get(hass)
+        sched_label = label_reg.async_create("Boiler Timers")
+        user_label = label_reg.async_create("User Keep")
+
+        regular_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001{SCHEDULE_UNIQUE_ID_MARKER}101",
+            config_entry=entry,
+        )
+        fixed_timer = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201",
+            config_entry=entry,
+        )
+        mode_switch = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}",
+            config_entry=entry,
+        )
+        drop_switch = ent_reg.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.dev_001_drop1",
+            config_entry=entry,
+        )
+        for entity in (regular_timer, fixed_timer):
+            ent_reg.async_update_entity(
+                entity.entity_id,
+                labels={sched_label.label_id, user_label.label_id},
+            )
+        for entity in (mode_switch, drop_switch):
+            ent_reg.async_update_entity(
+                entity.entity_id,
+                labels={sched_label.label_id},
+            )
+
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: False,
+            },
+        )
+        await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+        assert entry.options == result["data"]
+        for entity_id, expected_labels in (
+            (regular_timer.entity_id, {user_label.label_id}),
+            (fixed_timer.entity_id, {user_label.label_id}),
+            (mode_switch.entity_id, {sched_label.label_id}),
+            (drop_switch.entity_id, {sched_label.label_id}),
+        ):
+            reg_entry = ent_reg.async_get(entity_id)
+            assert reg_entry is not None
+            assert reg_entry.labels == expected_labels
+        assert label_reg.async_get_label_by_name("Boiler Timers") is not None
+
+    async def test_options_flow_blank_schedule_label_error_and_recovery(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        label_form = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: True,
+            },
+        )
+        failed = await hass.config_entries.options.async_configure(
+            label_form["flow_id"],
+            user_input={CONF_SCHEDULE_LABEL_NAME: "   "},
+        )
+
+        assert failed["type"] is FlowResultType.FORM
+        assert failed["step_id"] == "schedule_label"
+        assert failed["errors"] == {
+            CONF_SCHEDULE_LABEL_NAME: "schedule_label_required",
+        }
+        assert failed["data_schema"] is not None
+        assert _schema_defaults(failed["data_schema"]) == {
+            CONF_SCHEDULE_LABEL_NAME: "   ",
+        }
+
+        recovered = await hass.config_entries.options.async_configure(
+            failed["flow_id"],
+            user_input={CONF_SCHEDULE_LABEL_NAME: "Recovered Label"},
+        )
+        await hass.async_block_till_done()
+
+        assert recovered["type"] is FlowResultType.CREATE_ENTRY
+        assert recovered["data"] == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: True,
+            CONF_SCHEDULE_LABEL_NAME: "Recovered Label",
+        }
+
+    @pytest.mark.parametrize(
+        ("initial_label", "submitted_label"),
+        [
+            (False, True),
+            (True, False),
+        ],
+    )
+    async def test_options_flow_native_auth_failure_preserves_both_toggles(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        initial_label: bool,
+        submitted_label: bool,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: initial_label,
+            },
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        failed = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_ENABLE_NATIVE_API: True,
+                CONF_ENABLE_SCHEDULE_LABEL: submitted_label,
+            },
+        )
+
+        assert failed["type"] is FlowResultType.FORM
+        assert failed["step_id"] == "settings"
+        assert failed["errors"] == {"base": "native_auth"}
+        assert failed["data_schema"] is not None
+        assert _schema_defaults(failed["data_schema"]) == {
+            CONF_ENABLE_NATIVE_API: True,
+            CONF_ENABLE_SCHEDULE_LABEL: submitted_label,
+        }
 
 
 def _setup_loaded_entry(
@@ -812,8 +1513,14 @@ class TestOptionsFlowMenuAndTimers:
         await hass.async_block_till_done()
 
         assert done["type"] is FlowResultType.CREATE_ENTRY
-        assert done["data"] == {CONF_ENABLE_NATIVE_API: False}
-        assert entry.options == {CONF_ENABLE_NATIVE_API: False}
+        assert done["data"] == {
+            CONF_ENABLE_NATIVE_API: False,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
+        assert entry.options == {
+            CONF_ENABLE_NATIVE_API: False,
+            CONF_ENABLE_SCHEDULE_LABEL: False,
+        }
 
     async def test_add_timer_single_device_auto_selected_and_success(
         self, hass: HomeAssistant
@@ -2480,10 +3187,23 @@ def test_strings_and_english_translations_in_sync() -> None:
     )
 
     assert strings_data == en_data
+    config = strings_data["config"]
+    assert set(config["step"].keys()) == {
+        "user",
+        "schedule_label_option",
+        "schedule_label",
+    }
+    assert set(config["error"].keys()) == {
+        "auth",
+        "native_auth",
+        "schedule_label_required",
+    }
     options = strings_data["options"]
     assert set(options["step"].keys()) == {
         "init",
         "settings",
+        "schedule_label_option",
+        "schedule_label",
         "add_schedule",
         "select_schedule_device",
         "add_fixed_schedule",
@@ -2500,6 +3220,7 @@ def test_strings_and_english_translations_in_sync() -> None:
     }
     assert set(options["error"].keys()) == {
         "native_auth",
+        "schedule_label_required",
         "days_required",
         "invalid_time",
         "invalid_begin_time",

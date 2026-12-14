@@ -12,11 +12,32 @@
         "data_description": {
           "enable_native_api": "Optional: enables managing Dolphin schedules via the native mobile API using the same account credentials."
         }
+      },
+      "schedule_label_option": {
+        "title": "Schedule Switch Label",
+        "description": "Optionally assign a Home Assistant label to Dolphin schedule switches.",
+        "data": {
+          "enable_schedule_label": "Assign Home Assistant label to schedule switches"
+        },
+        "data_description": {
+          "enable_schedule_label": "When enabled, Dolphin schedule switches are automatically tagged with a Home Assistant label."
+        }
+      },
+      "schedule_label": {
+        "title": "Schedule Switch Label Name",
+        "description": "Enter the Home Assistant label name to assign to Dolphin schedule switches.",
+        "data": {
+          "schedule_label_name": "Label name"
+        },
+        "data_description": {
+          "schedule_label_name": "Name of the Home Assistant label to create and assign to schedule switches."
+        }
       }
     },
     "error": {
       "auth": "Invalid Dolphin credentials or failed to connect.",
-      "native_auth": "Dolphin account succeeded, but native mobile API login failed."
+      "native_auth": "Dolphin account succeeded, but native mobile API login failed.",
+      "schedule_label_required": "Enter a label name."
     },
     "abort": {
       "already_configured": "Account is already configured"
@@ -37,10 +58,32 @@
       "settings": {
         "title": "Dolphin Boiler Settings",
         "data": {
-          "enable_native_api": "Enable native mobile API (schedules)"
+          "enable_native_api": "Enable native mobile API (schedules)",
+          "enable_schedule_label": "Assign Home Assistant label to schedule switches"
         },
         "data_description": {
-          "enable_native_api": "Optional: enables managing Dolphin schedules via the native mobile API using the stored account credentials."
+          "enable_native_api": "Optional: enables managing Dolphin schedules via the native mobile API using the stored account credentials.",
+          "enable_schedule_label": "When enabled, Dolphin schedule switches are automatically tagged with a Home Assistant label."
+        }
+      },
+      "schedule_label_option": {
+        "title": "Schedule Switch Label",
+        "description": "Optionally assign a Home Assistant label to Dolphin schedule switches.",
+        "data": {
+          "enable_schedule_label": "Assign Home Assistant label to schedule switches"
+        },
+        "data_description": {
+          "enable_schedule_label": "When enabled, Dolphin schedule switches are automatically tagged with a Home Assistant label."
+        }
+      },
+      "schedule_label": {
+        "title": "Schedule Switch Label Name",
+        "description": "Enter the Home Assistant label name to assign to Dolphin schedule switches.",
+        "data": {
+          "schedule_label_name": "Label name"
+        },
+        "data_description": {
+          "schedule_label_name": "Name of the Home Assistant label to create and assign to schedule switches."
         }
       },
       "add_schedule": {
@@ -162,6 +205,7 @@
     },
     "error": {
       "native_auth": "Native mobile API login failed. Verify your account credentials.",
+      "schedule_label_required": "Enter a label name.",
       "days_required": "Select at least one day or enable Run once.",
       "invalid_time": "Enter a valid 24-hour time in HH:MM or HH:MM:SS format.",
       "invalid_begin_time": "Enter a valid 24-hour begin time in HH:MM or HH:MM:SS format.",
