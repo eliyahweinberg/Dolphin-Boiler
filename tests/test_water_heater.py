@@ -105,7 +105,7 @@ async def test_water_heater_heating_state_and_shabbat_unavailability(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """Water heater reflects heating state and becomes unavailable in Shabbat."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY,
@@ -200,7 +200,7 @@ async def test_water_heater_turn_on_off_and_operation_mode(
         )
 
     # Turn OFF via water_heater.turn_off.
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     await hass.services.async_call(
         WATER_HEATER_DOMAIN,
         SERVICE_TURN_OFF,
@@ -226,7 +226,7 @@ async def test_water_heater_turn_off_disables_fixed_temperature(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """Turning water heater off while fixedTemperature is active also disables it."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY, Power="ON", fixedTemperature="ON"
     )
@@ -260,7 +260,7 @@ async def test_water_heater_turn_off_keeps_fixed_temperature_on_api_failure(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """When turnOffFixedTemperature fails, it raises and fixedTemperature stays True."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY, Power="ON", fixedTemperature="ON"
     )
@@ -298,7 +298,7 @@ async def test_water_heater_operation_mode_api_failures_do_not_mutate_state(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """Failed turnOnManually or turnOffManually raises without state mutation."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_on_manually"], (500, "err")
@@ -343,7 +343,7 @@ async def test_water_heater_set_temperature_branches(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """set_temperature handles >= current, fixedTemp, < current, None, and failure."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     # 1. Target >= current (42) -> calls turnOnManually(65).
     await hass.services.async_call(
@@ -410,7 +410,7 @@ async def test_water_heater_set_temperature_raises_when_fixed_temp_fails(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """Failed turnOnFixedTemperature raises DolphinConnectionError."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, fixedTemperature="ON")
     await coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -440,10 +440,8 @@ async def test_water_heater_missing_data_and_noop_guards(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Properties and service methods guard against missing coordinator data."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
-    entity = DolphinWaterHeater(
-        hass=hass, coordinator=coordinator, device=DEVICE_ID_PRIMARY
-    )
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    entity = DolphinWaterHeater(coordinator=coordinator, device=DEVICE_ID_PRIMARY)
     monkeypatch.setattr(entity, "async_write_ha_state", lambda: None)
     monkeypatch.setattr(
         coordinator, "async_request_refresh", AsyncMock(return_value=None)

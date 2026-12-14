@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Any
 
 from homeassistant.components.water_heater import WaterHeaterEntity
@@ -5,7 +7,6 @@ from homeassistant.components.water_heater.const import (
     STATE_ELECTRIC,
     WaterHeaterEntityFeature,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_TEMPERATURE,
     STATE_OFF,
@@ -13,17 +14,16 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
     ATTR_ESTIMATED_TARGET_TIME,
-    DOMAIN,
     MAX_TEMP,
     MIN_TEMP,
     TARGET_TEMP_STEP,
 )
-from .coordinator import UpdateCoordinator, build_device_info
+from .coordinator import DolphinConfigEntry, UpdateCoordinator
+from .entity import DolphinEntity
 
 OPERATION_LIST = [STATE_ELECTRIC, STATE_OFF]
 
@@ -32,19 +32,25 @@ PARALLEL_UPDATES = 1
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: DolphinConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = [
-        DolphinWaterHeater(hass=hass, coordinator=coordinator, device=device)
-        for device in coordinator.data
-    ]
+    """Set up Dolphin water heater entities from a config entry."""
+    coordinator = entry.runtime_data
+    entities = (
+        [
+            DolphinWaterHeater(coordinator=coordinator, device=device)
+            for device in coordinator.data
+        ]
+        if coordinator.data
+        else []
+    )
 
     async_add_entities(entities)
 
 
-class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity):
+class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
+    _attr_name = None
     _attr_operation_list = OPERATION_LIST
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = TARGET_TEMP_STEP
@@ -58,61 +64,47 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
 
     def __init__(
         self,
-        hass: HomeAssistant,
         coordinator: UpdateCoordinator,
         device: str,
     ) -> None:
-        super().__init__(coordinator)
-        self._device = device
-        self._hass = hass
+        super().__init__(coordinator, device)
         self._attr_unique_id = f"{Platform.WATER_HEATER}.{device.lower()}"
-        self._attr_name = coordinator.get_device_name(device)
-        self._attr_device_info = build_device_info(coordinator, device)
 
     @property
     def native_current_temperature(self) -> float | None:
         """Return the sensor temperature in the native unit."""
-        if not self.coordinator.data or self._device not in self.coordinator.data:
-            return None
-        return self.coordinator.data[self._device].temperature
+        device = self._get_device()
+        return device.temperature if device is not None else None
 
     @property
     def native_target_temperature(self) -> float | None:
         """Return the temperature we try to reach in the native unit."""
-        if not self.coordinator.data or self._device not in self.coordinator.data:
-            return None
-        return self.coordinator.data[self._device].targetTemperature
+        device = self._get_device()
+        return device.targetTemperature if device is not None else None
 
     @property
     def current_operation(self) -> str | None:
         """Return current operation."""
-        if not self.coordinator.data or self._device not in self.coordinator.data:
+        device = self._get_device()
+        if device is None:
             return None
-        return (
-            STATE_ELECTRIC
-            if self.coordinator.data[self._device].power
-            else STATE_OFF
-        )
+        return STATE_ELECTRIC if device.power else STATE_OFF
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra state attributes for the water heater."""
-        estimated_target_time = (
-            self.coordinator.data[self._device].estimatedTargetTime
-            if self.coordinator.data and self._device in self.coordinator.data
-            else None
-        )
-        return {ATTR_ESTIMATED_TARGET_TIME: estimated_target_time}
+        device = self._get_device()
+        return {
+            ATTR_ESTIMATED_TARGET_TIME: (
+                device.estimatedTargetTime if device is not None else None
+            )
+        }
 
     @property
     def available(self) -> bool:
         """Return availability."""
-        return (
-            super().available
-            and self.coordinator.data is not None
-            and self._device in self.coordinator.data
-            and not self.coordinator.data[self._device].shabbat
-        )
+        device = self._get_device()
+        return super().available and device is not None and not device.shabbat
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the water heater on."""
@@ -127,10 +119,8 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
         temperature = kwargs.get(ATTR_TEMPERATURE)
         if temperature is None:
             return
-        if not self.coordinator.data or self._device not in self.coordinator.data:
+        if (device_data := self._get_device()) is None:
             return
-
-        device_data = self.coordinator.data[self._device]
         if device_data.temperature is None or temperature >= device_data.temperature:
             user = await self.coordinator.async_ensure_user()
             await self.coordinator.dolphin.turnOnManually(
@@ -152,10 +142,8 @@ class DolphinWaterHeater(CoordinatorEntity[UpdateCoordinator], WaterHeaterEntity
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         """Set operation mode."""
-        if not self.coordinator.data or self._device not in self.coordinator.data:
+        if (device_data := self._get_device()) is None:
             return
-
-        device_data = self.coordinator.data[self._device]
         if operation_mode == STATE_OFF and device_data.power:
             user = await self.coordinator.async_ensure_user()
             await self.coordinator.dolphin.turnOffManually(

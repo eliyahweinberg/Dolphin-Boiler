@@ -5,7 +5,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -35,13 +35,18 @@ _LOGGER: logging.Logger = logging.getLogger(__package__)
 SETTING_KEY_FIXED_TEMPERATURE_ENABLED = "isFixedTemperatureEnabled"
 
 
+type DolphinConfigEntry = ConfigEntry[UpdateCoordinator]
+
+
 class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     """Class to manage fetching Dolphin data from single endpoint."""
+
+    config_entry: DolphinConfigEntry
 
     def __init__(
         self,
         hass: HomeAssistant,
-        entry: ConfigEntry,
+        entry: DolphinConfigEntry,
         dolphin: Dolphin,
         user: User | None = None,
         native_api: DolphinNative | None = None,
@@ -56,7 +61,6 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         self._shower_tables: dict[str, ShowerPortionTable] = {}
         self._device_nicknames: dict[str, str] = {}
         self._outage_tracker = get_outage_tracker(hass)
-        self._entry = entry
         if user is not None:
             self._record_nicknames(user)
         super().__init__(
@@ -75,18 +79,14 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     @property
     def schedule_label_enabled(self) -> bool:
         """Return whether automatic HA schedule label assignment is enabled."""
-        return (
-            self.native_api_enabled
-            and self.config_entry is not None
-            and bool(self.config_entry.options.get(CONF_ENABLE_SCHEDULE_LABEL, False))
+        return self.native_api_enabled and bool(
+            self.config_entry.options.get(CONF_ENABLE_SCHEDULE_LABEL, False)
         )
 
     @property
     def schedule_label_name(self) -> str:
         """Return the configured HA label name for schedule switches."""
-        return resolve_schedule_label_name(
-            self.config_entry.options if self.config_entry is not None else None
-        )
+        return resolve_schedule_label_name(self.config_entry.options)
 
     def _record_nicknames(self, user: User) -> None:
         """Cache valid device nicknames from the user's device list."""
@@ -109,7 +109,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
     async def async_ensure_user(self) -> User:
         """Return the authenticated Dolphin user, logging in if needed."""
         if self.user is None:
-            username, password = extract_entry_credentials(self._entry)
+            username, password = extract_entry_credentials(self.config_entry)
             self.user = await self.dolphin.login(username, password)
             self._record_nicknames(self.user)
         return self.user
@@ -246,19 +246,16 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             raise
         except DolphinAuthError as err:
             self.user = None
-            if self.data is None:
-                raise ConfigEntryError(str(err)) from err
-            self._outage_tracker.mark_down(self._entry.entry_id, err)
-            raise UpdateFailed(str(err)) from err
+            raise ConfigEntryAuthFailed(str(err)) from err
         except DolphinError as err:
             self.user = None
-            self._outage_tracker.mark_down(self._entry.entry_id, err)
+            self._outage_tracker.mark_down(self.config_entry.entry_id, err)
             raise UpdateFailed(str(err)) from err
         except Exception as err:
             raise UpdateFailed(f"Error communicating with Dolphin API: {err}") from err
 
         if self.data is not None:
-            self._outage_tracker.mark_up(self._entry.entry_id)
+            self._outage_tracker.mark_up(self.config_entry.entry_id)
         self._sync_shower_portion_tables(devices)
 
         if self.native_api is not None:

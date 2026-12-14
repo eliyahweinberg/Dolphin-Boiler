@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .API.dolphin import Dolphin, DolphinAuthError, DolphinError
 from .API.dolphin_native import DolphinNative
@@ -19,9 +20,15 @@ from .const import (
     PLATFORMS,
     TIMER_UNIQUE_ID_MARKERS,
 )
-from .coordinator import UpdateCoordinator, extract_entry_credentials
+from .coordinator import (
+    DolphinConfigEntry,
+    UpdateCoordinator,
+    extract_entry_credentials,
+)
 from .outage import get_outage_tracker
-from .services import async_register_services, async_unregister_services
+from .services import async_register_services
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _NON_TIMER_SWITCH_SUFFIXES = (
     "_sabbath_mode",
@@ -30,7 +37,16 @@ _NON_TIMER_SWITCH_SUFFIXES = (
 )
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up Dolphin domain-level services."""
+    async_register_services(hass)
+    return True
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: DolphinConfigEntry,
+) -> bool:
     """Set up Dolphin from a config entry."""
     username, password = extract_entry_credentials(entry)
 
@@ -40,7 +56,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await coordinator.async_ensure_user()
     except DolphinAuthError as err:
-        raise ConfigEntryError(str(err)) from err
+        raise ConfigEntryAuthFailed(str(err)) from err
     except DolphinError as err:
         outage_tracker.mark_down(entry.entry_id, err)
         raise ConfigEntryNotReady(str(err)) from err
@@ -61,36 +77,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady(str(err)) from err
     outage_tracker.mark_up(entry.entry_id)
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    entry.runtime_data = coordinator
     if native_api is None:
         _remove_stale_timer_entities(hass, entry, coordinator)
 
-    try:
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    except Exception:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-        if not hass.data[DOMAIN]:
-            del hass.data[DOMAIN]
-        raise
-
-    async_register_services(hass)
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(
+    hass: HomeAssistant,
+    entry: DolphinConfigEntry,
+) -> bool:
     """Unload Dolphin config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
-        if not hass.data[DOMAIN]:
-            del hass.data[DOMAIN]
-            async_unregister_services(hass)
-
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
-async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_remove_entry(
+    hass: HomeAssistant,
+    entry: DolphinConfigEntry,
+) -> None:
     """Clean up outage state when a Dolphin config entry is removed."""
     get_outage_tracker(hass).mark_up(entry.entry_id)
 
@@ -110,7 +116,7 @@ def _is_timer_switch_unique_id(
 
 async def _async_create_native_client(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: DolphinConfigEntry,
     username: str,
     password: str,
 ) -> DolphinNative | None:
@@ -125,7 +131,7 @@ async def _async_create_native_client(
 
 def _remove_stale_timer_entities(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: DolphinConfigEntry,
     coordinator: UpdateCoordinator,
 ) -> None:
     """Remove orphaned native-API switch registry entries when disabled."""
@@ -150,8 +156,3 @@ def _remove_stale_timer_entities(
             timer_prefixes,
         ):
             ent_reg.async_remove(ent_entry.entity_id)
-
-
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload Dolphin config entry when options are updated."""
-    await hass.config_entries.async_reload(entry.entry_id)

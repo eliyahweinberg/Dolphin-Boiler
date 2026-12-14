@@ -11,6 +11,7 @@ import aiohttp
 import pytest
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -252,6 +253,37 @@ class TestConfigFlow:
         assert result["type"] is FlowResultType.FORM
         assert result["step_id"] == "user"
         assert result["errors"] == {"base": "auth"}
+
+    @pytest.mark.parametrize(
+        ("username", "password"),
+        [
+            ("", TEST_PASSWORD),
+            ("   ", TEST_PASSWORD),
+            (TEST_USERNAME, ""),
+        ],
+    )
+    async def test_user_flow_empty_credentials_show_auth_error_without_http(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        username: str,
+        password: str,
+    ) -> None:
+        init_result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_USERNAME: username,
+                CONF_PASSWORD: password,
+            },
+        )
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "user"
+        assert result["errors"] == {"base": "auth"}
+        assert fake_dolphin_cloud.calls == []
 
     async def test_user_flow_get_devices_failure_shows_auth_error(
         self,
@@ -816,25 +848,29 @@ class TestOptionsFlow:
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
         shared_session = async_get_clientsession(hass)
 
-        init_result = await hass.config_entries.options.async_init(
-            mock_config_entry.entry_id
-        )
-        option_result = await hass.config_entries.options.async_configure(
-            init_result["flow_id"],
-            user_input={CONF_ENABLE_NATIVE_API: True},
-        )
-        assert option_result["type"] is FlowResultType.FORM
-        assert option_result["step_id"] == "schedule_label_option"
-        assert option_result["data_schema"] is not None
-        assert _schema_defaults(option_result["data_schema"]) == {
-            CONF_ENABLE_SCHEDULE_LABEL: False,
-        }
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ) as mock_setup:
+            init_result = await hass.config_entries.options.async_init(
+                mock_config_entry.entry_id
+            )
+            option_result = await hass.config_entries.options.async_configure(
+                init_result["flow_id"],
+                user_input={CONF_ENABLE_NATIVE_API: True},
+            )
+            assert option_result["type"] is FlowResultType.FORM
+            assert option_result["step_id"] == "schedule_label_option"
+            assert option_result["data_schema"] is not None
+            assert _schema_defaults(option_result["data_schema"]) == {
+                CONF_ENABLE_SCHEDULE_LABEL: False,
+            }
 
-        result = await hass.config_entries.options.async_configure(
-            option_result["flow_id"],
-            user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
-        )
-        await hass.async_block_till_done()
+            result = await hass.config_entries.options.async_configure(
+                option_result["flow_id"],
+                user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
+            )
+            await hass.async_block_till_done()
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"] == {
@@ -848,6 +884,7 @@ class TestOptionsFlow:
         assert is_native_api_enabled(mock_config_entry) is True
         assert is_schedule_label_enabled(mock_config_entry) is False
         assert not shared_session.closed
+        mock_setup.assert_awaited_once()
 
         login_calls = fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)
         assert len(login_calls) == 1
@@ -918,11 +955,17 @@ class TestOptionsFlow:
         )
         entry.add_to_hass(hass)
 
-        with patch.object(
-            DolphinNative,
-            "login",
-            new=AsyncMock(return_value=True),
-        ) as mock_native_login:
+        with (
+            patch(
+                "custom_components.dolphin_boiler.async_setup_entry",
+                new=AsyncMock(return_value=True),
+            ) as mock_setup,
+            patch.object(
+                DolphinNative,
+                "login",
+                new=AsyncMock(return_value=True),
+            ) as mock_native_login,
+        ):
             init_result = await hass.config_entries.options.async_init(entry.entry_id)
             result = await hass.config_entries.options.async_configure(
                 init_result["flow_id"],
@@ -941,6 +984,7 @@ class TestOptionsFlow:
         }
         assert is_native_api_enabled(entry) is False
         mock_native_login.assert_not_awaited()
+        mock_setup.assert_awaited_once()
         assert fake_dolphin_cloud.calls == []
 
     @pytest.mark.parametrize(
@@ -1383,7 +1427,7 @@ def _setup_loaded_entry(
     fixed_modes: set[str] | None = None,
     fixed_timers: dict[str, dict[str, FixedTemperatureTimer]] | None = None,
 ) -> tuple[MockConfigEntry, UpdateCoordinator, AsyncMock | None]:
-    """Create a MockConfigEntry and register a loaded UpdateCoordinator in hass.data."""
+    """Create a MockConfigEntry with a loaded UpdateCoordinator on runtime_data."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title=TEST_USERNAME,
@@ -1436,7 +1480,8 @@ def _setup_loaded_entry(
     coordinator._sync_shower_portion_tables(coordinator.data)
     coordinator.async_refresh = AsyncMock()  # type: ignore[method-assign]
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    entry.runtime_data = coordinator
+    entry.mock_state(hass, ConfigEntryState.LOADED)
     return entry, coordinator, native_api
 
 
@@ -3199,6 +3244,335 @@ def test_timer_form_fixed_helpers() -> None:
     )
 
 
+class TestReauthAndReconfigureFlows:
+    """Tests for ConfigFlow reauth and reconfigure credential update flows."""
+
+    @pytest.mark.parametrize("enable_native_api", [False, True])
+    async def test_reauth_success_updates_entry_and_reloads(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        enable_native_api: bool,
+    ) -> None:
+        new_password = "updated-secret-password"
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: "old-password"},
+            options={CONF_ENABLE_NATIVE_API: enable_native_api},
+        )
+        entry.add_to_hass(hass)
+
+        fake_dolphin_cloud.valid_credentials[TEST_USERNAME] = new_password
+        if enable_native_api:
+            fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ) as mock_setup:
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={
+                    "source": config_entries.SOURCE_REAUTH,
+                    "entry_id": entry.entry_id,
+                },
+                data=entry.data,
+            )
+            assert init_result["type"] is FlowResultType.FORM
+            assert init_result["step_id"] == "reauth_confirm"
+            assert init_result["data_schema"] is not None
+            assert _schema_defaults(init_result["data_schema"]) == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: vol.UNDEFINED,
+            }
+
+            result = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: f"  {TEST_USERNAME}  ",
+                    CONF_PASSWORD: new_password,
+                },
+            )
+            await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reauth_successful"
+        assert entry.data == {
+            CONF_USERNAME: TEST_USERNAME,
+            CONF_PASSWORD: new_password,
+        }
+        assert entry.title == TEST_USERNAME
+        mock_setup.assert_awaited_once()
+        if enable_native_api:
+            assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 1
+        else:
+            assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
+
+    async def test_reauth_invalid_cloud_credentials_shows_auth_and_recovers(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        mock_config_entry.add_to_hass(hass)
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ) as mock_setup:
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={
+                    "source": config_entries.SOURCE_REAUTH,
+                    "entry_id": mock_config_entry.entry_id,
+                },
+                data=mock_config_entry.data,
+            )
+            failed = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: "wrong-password",
+                },
+            )
+            assert failed["type"] is FlowResultType.FORM
+            assert failed["step_id"] == "reauth_confirm"
+            assert failed["errors"] == {"base": "auth"}
+
+            recovered = await hass.config_entries.flow.async_configure(
+                failed["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                },
+            )
+            await hass.async_block_till_done()
+
+        assert recovered["type"] is FlowResultType.ABORT
+        assert recovered["reason"] == "reauth_successful"
+        mock_setup.assert_awaited_once()
+
+    async def test_reauth_invalid_native_credentials_shows_native_auth(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: "old-password"},
+            options={CONF_ENABLE_NATIVE_API: True},
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ) as mock_setup:
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={
+                    "source": config_entries.SOURCE_REAUTH,
+                    "entry_id": entry.entry_id,
+                },
+                data=entry.data,
+            )
+            failed = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                },
+            )
+            assert failed["type"] is FlowResultType.FORM
+            assert failed["step_id"] == "reauth_confirm"
+            assert failed["errors"] == {"base": "native_auth"}
+
+            fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+            recovered = await hass.config_entries.flow.async_configure(
+                failed["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                },
+            )
+            await hass.async_block_till_done()
+
+        assert recovered["type"] is FlowResultType.ABORT
+        assert recovered["reason"] == "reauth_successful"
+        assert entry.data[CONF_PASSWORD] == TEST_PASSWORD
+        mock_setup.assert_awaited_once()
+
+    @pytest.mark.parametrize("enable_native_api", [False, True])
+    async def test_reconfigure_success_updates_credentials_unique_id_and_reloads(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        enable_native_api: bool,
+    ) -> None:
+        new_username = "NewUser@Example.com"
+        new_password = "new-password"
+        fake_dolphin_cloud.valid_credentials[new_username] = new_password
+        if enable_native_api:
+            fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: enable_native_api},
+        )
+        entry.add_to_hass(hass)
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ) as mock_setup:
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={
+                    "source": config_entries.SOURCE_RECONFIGURE,
+                    "entry_id": entry.entry_id,
+                },
+            )
+            assert init_result["type"] is FlowResultType.FORM
+            assert init_result["step_id"] == "reconfigure"
+            assert init_result["data_schema"] is not None
+            assert _schema_defaults(init_result["data_schema"]) == {
+                CONF_USERNAME: TEST_USERNAME,
+                CONF_PASSWORD: vol.UNDEFINED,
+            }
+
+            result = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: f"  {new_username}  ",
+                    CONF_PASSWORD: new_password,
+                },
+            )
+            await hass.async_block_till_done()
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reconfigure_successful"
+        assert entry.unique_id == new_username.lower()
+        assert entry.title == new_username
+        assert entry.data == {
+            CONF_USERNAME: new_username,
+            CONF_PASSWORD: new_password,
+        }
+        mock_setup.assert_awaited_once()
+        if enable_native_api:
+            assert len(fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN)) == 1
+        else:
+            assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
+
+    async def test_reconfigure_duplicate_username_aborts_already_configured(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        other_username = "other@example.com"
+        fake_dolphin_cloud.valid_credentials[other_username] = TEST_PASSWORD
+        fake_dolphin_cloud.valid_credentials[other_username.upper()] = TEST_PASSWORD
+        other_entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=other_username,
+            unique_id=other_username.lower(),
+            data={CONF_USERNAME: other_username, CONF_PASSWORD: TEST_PASSWORD},
+            entry_id="dolphin_other_reconfigure",
+        )
+        mock_config_entry.add_to_hass(hass)
+        other_entry.add_to_hass(hass)
+
+        init_result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={
+                "source": config_entries.SOURCE_RECONFIGURE,
+                "entry_id": mock_config_entry.entry_id,
+            },
+        )
+        result = await hass.config_entries.flow.async_configure(
+            init_result["flow_id"],
+            user_input={
+                CONF_USERNAME: f"  {other_username.upper()}  ",
+                CONF_PASSWORD: TEST_PASSWORD,
+            },
+        )
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"
+        assert mock_config_entry.unique_id == TEST_USERNAME.lower()
+        assert mock_config_entry.data[CONF_USERNAME] == TEST_USERNAME
+
+    async def test_reconfigure_invalid_credentials_shows_auth_and_native_auth(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+
+        with patch(
+            "custom_components.dolphin_boiler.async_setup_entry",
+            new=AsyncMock(return_value=True),
+        ) as mock_setup:
+            init_result = await hass.config_entries.flow.async_init(
+                DOMAIN,
+                context={
+                    "source": config_entries.SOURCE_RECONFIGURE,
+                    "entry_id": entry.entry_id,
+                },
+            )
+            bad_cloud = await hass.config_entries.flow.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: "wrong-password",
+                },
+            )
+            assert bad_cloud["type"] is FlowResultType.FORM
+            assert bad_cloud["step_id"] == "reconfigure"
+            assert bad_cloud["errors"] == {"base": "auth"}
+
+            bad_native = await hass.config_entries.flow.async_configure(
+                bad_cloud["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                },
+            )
+            assert bad_native["type"] is FlowResultType.FORM
+            assert bad_native["step_id"] == "reconfigure"
+            assert bad_native["errors"] == {"base": "native_auth"}
+
+            fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+            recovered = await hass.config_entries.flow.async_configure(
+                bad_native["flow_id"],
+                user_input={
+                    CONF_USERNAME: TEST_USERNAME,
+                    CONF_PASSWORD: TEST_PASSWORD,
+                },
+            )
+            await hass.async_block_till_done()
+
+        assert recovered["type"] is FlowResultType.ABORT
+        assert recovered["reason"] == "reconfigure_successful"
+        mock_setup.assert_awaited_once()
+
+
 def test_strings_and_english_translations_in_sync() -> None:
     """Verify strings.json and translations/en.json are valid JSON and identical."""
     component_dir = (
@@ -3217,11 +3591,23 @@ def test_strings_and_english_translations_in_sync() -> None:
         "user",
         "schedule_label_option",
         "schedule_label",
+        "reauth_confirm",
+        "reconfigure",
     }
     assert set(config["error"].keys()) == {
         "auth",
         "native_auth",
         "schedule_label_required",
+    }
+    assert set(config["abort"].keys()) == {
+        "already_configured",
+        "reauth_successful",
+        "reconfigure_successful",
+    }
+    assert set(strings_data["entity"].keys()) == {
+        "binary_sensor",
+        "sensor",
+        "switch",
     }
     options = strings_data["options"]
     assert set(options["step"].keys()) == {

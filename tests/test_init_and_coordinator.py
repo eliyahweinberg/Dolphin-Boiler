@@ -11,10 +11,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 from homeassistant.components import persistent_notification
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ConfigEntryNotReady,
+    ServiceValidationError,
+)
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -44,7 +49,11 @@ from custom_components.dolphin_boiler.API.timer_api import (
     RegularTimerApi,
 )
 from custom_components.dolphin_boiler.const import (
+    ATTR_DAYS,
+    ATTR_QUANTITY,
+    ATTR_TIME,
     CONF_ENABLE_NATIVE_API,
+    CONF_ENABLE_SCHEDULE_LABEL,
     CONF_PASSWORD,
     CONF_USERNAME,
     DOMAIN,
@@ -185,7 +194,7 @@ class TestSetupAndUnloadLifecycle:
         await hass.async_block_till_done()
         assert entry.state is ConfigEntryState.SETUP_ERROR
         assert fake_dolphin_cloud.calls == []
-        assert DOMAIN not in hass.data
+        assert not hasattr(entry, "runtime_data")
 
     async def test_setup_and_unload_entry_lifecycle(
         self,
@@ -199,8 +208,7 @@ class TestSetupAndUnloadLifecycle:
         await hass.async_block_till_done()
 
         assert mock_config_entry.state is ConfigEntryState.LOADED
-        assert DOMAIN in hass.data
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+        coordinator: UpdateCoordinator = mock_config_entry.runtime_data
         assert isinstance(coordinator, UpdateCoordinator)
         shared_session = async_get_clientsession(hass)
         assert coordinator.dolphin.session is shared_session
@@ -218,15 +226,23 @@ class TestSetupAndUnloadLifecycle:
         for svc in _ALL_SCHEDULE_SERVICES:
             assert hass.services.has_service(DOMAIN, svc)
 
-        # Unload cleans up hass.data without closing HA's shared ClientSession
+        # Unload clears runtime_data without closing HA's shared ClientSession;
+        # domain services remain registered and validate loaded entries.
         assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
 
         assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
         assert not shared_session.closed
-        assert DOMAIN not in hass.data
+        assert not hasattr(mock_config_entry, "runtime_data")
         for svc in _ALL_SCHEDULE_SERVICES:
-            assert not hass.services.has_service(DOMAIN, svc)
+            assert hass.services.has_service(DOMAIN, svc)
+        with pytest.raises(ServiceValidationError, match="No Dolphin devices"):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_SCHEDULE,
+                {ATTR_TIME: "07:30", ATTR_DAYS: ["Sun"], ATTR_QUANTITY: 40},
+                blocking=True,
+            )
 
     async def test_setup_entry_bad_credentials_fails_with_setup_error(
         self,
@@ -246,7 +262,13 @@ class TestSetupAndUnloadLifecycle:
 
         assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
         assert not shared_session.closed
-        assert DOMAIN not in hass.data
+        assert not hasattr(mock_config_entry, "runtime_data")
+        assert (
+            len(
+                list(mock_config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
+            )
+            == 1
+        )
 
     @pytest.mark.parametrize(
         "override",
@@ -275,7 +297,7 @@ class TestSetupAndUnloadLifecycle:
 
         assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
         assert not shared_session.closed
-        assert DOMAIN not in hass.data
+        assert not hasattr(mock_config_entry, "runtime_data")
 
     @pytest.mark.parametrize(
         "override",
@@ -304,7 +326,7 @@ class TestSetupAndUnloadLifecycle:
 
         assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
         assert not shared_session.closed
-        assert DOMAIN not in hass.data
+        assert not hasattr(mock_config_entry, "runtime_data")
 
     async def test_setup_entry_first_refresh_failure_retries_and_keeps_session_open(
         self,
@@ -324,7 +346,7 @@ class TestSetupAndUnloadLifecycle:
 
         assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
         assert not shared_session.closed
-        assert DOMAIN not in hass.data
+        assert not hasattr(mock_config_entry, "runtime_data")
 
     async def test_setup_entry_forward_failure_cleans_data_keeps_session_open(
         self,
@@ -333,21 +355,24 @@ class TestSetupAndUnloadLifecycle:
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
         mock_config_entry.add_to_hass(hass)
-        mock_config_entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
         shared_session = async_get_clientsession(hass)
 
-        with (
-            patch.object(
-                hass.config_entries,
-                "async_forward_entry_setups",
-                new=AsyncMock(side_effect=RuntimeError("platform setup failed")),
-            ),
-            pytest.raises(RuntimeError, match="platform setup failed"),
+        with patch.object(
+            hass.config_entries,
+            "async_forward_entry_setups",
+            new=AsyncMock(side_effect=RuntimeError("platform setup failed")),
         ):
-            await async_setup_entry(hass, mock_config_entry)
+            assert not await hass.config_entries.async_setup(
+                mock_config_entry.entry_id
+            )
+            await hass.async_block_till_done()
 
         assert not shared_session.closed
-        assert DOMAIN not in hass.data
+        assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
+        assert (
+            mock_config_entry
+            not in hass.config_entries.async_loaded_entries(DOMAIN)
+        )
 
     async def test_setup_entry_forward_setups_failure_preserves_other_entries(
         self,
@@ -355,25 +380,44 @@ class TestSetupAndUnloadLifecycle:
         mock_config_entry: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
-        hass.data[DOMAIN] = {"other_entry": MagicMock()}
+        other_username = "other@example.com"
+        fake_dolphin_cloud.valid_credentials[other_username] = TEST_PASSWORD
+        other_entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=other_username,
+            unique_id=other_username,
+            data={CONF_USERNAME: other_username, CONF_PASSWORD: TEST_PASSWORD},
+            entry_id="dolphin_other_entry",
+        )
+        other_entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(other_entry.entry_id)
+        await hass.async_block_till_done()
+        other_coordinator = other_entry.runtime_data
+
         mock_config_entry.add_to_hass(hass)
-        mock_config_entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
         shared_session = async_get_clientsession(hass)
 
-        with (
-            patch.object(
-                hass.config_entries,
-                "async_forward_entry_setups",
-                new=AsyncMock(side_effect=RuntimeError("platform setup failed")),
-            ),
-            pytest.raises(RuntimeError, match="platform setup failed"),
+        with patch.object(
+            hass.config_entries,
+            "async_forward_entry_setups",
+            new=AsyncMock(side_effect=RuntimeError("platform setup failed")),
         ):
-            await async_setup_entry(hass, mock_config_entry)
+            assert not await hass.config_entries.async_setup(
+                mock_config_entry.entry_id
+            )
+            await hass.async_block_till_done()
 
         assert not shared_session.closed
-        assert DOMAIN in hass.data
-        assert mock_config_entry.entry_id not in hass.data[DOMAIN]
-        assert "other_entry" in hass.data[DOMAIN]
+        assert mock_config_entry.state is ConfigEntryState.SETUP_ERROR
+        assert (
+            mock_config_entry
+            not in hass.config_entries.async_loaded_entries(DOMAIN)
+        )
+        assert hass.config_entries.async_loaded_entries(DOMAIN) == [other_entry]
+        assert other_entry.runtime_data is other_coordinator
+
+        await hass.config_entries.async_unload(other_entry.entry_id)
+        await hass.async_block_till_done()
 
     async def test_unload_keeps_domain_data_until_last_entry_unloaded(
         self,
@@ -412,32 +456,44 @@ class TestSetupAndUnloadLifecycle:
         assert await hass.config_entries.async_setup(entry_two.entry_id)
         await hass.async_block_till_done()
 
-        assert set(hass.data[DOMAIN].keys()) == {
-            entry_one.entry_id,
-            entry_two.entry_id,
+        assert set(hass.config_entries.async_loaded_entries(DOMAIN)) == {
+            entry_one,
+            entry_two,
         }
+        assert isinstance(entry_one.runtime_data, UpdateCoordinator)
+        assert isinstance(entry_two.runtime_data, UpdateCoordinator)
 
-        # Unload first entry — domain dict and services must remain for entry_two
+        # Unload first entry — entry_two runtime_data and services remain active
         assert await hass.config_entries.async_unload(entry_one.entry_id)
         await hass.async_block_till_done()
-        assert DOMAIN in hass.data
-        assert list(hass.data[DOMAIN].keys()) == [entry_two.entry_id]
+        assert not hasattr(entry_one, "runtime_data")
+        assert isinstance(entry_two.runtime_data, UpdateCoordinator)
+        assert hass.config_entries.async_loaded_entries(DOMAIN) == [entry_two]
         for svc in _ALL_SCHEDULE_SERVICES:
             assert hass.services.has_service(DOMAIN, svc)
 
-        # Unload second entry — domain key and services are removed completely
+        # Unload second entry — runtime_data is cleared, services remain registered
+        # and raise ServiceValidationError when no loaded entries exist.
         assert await hass.config_entries.async_unload(entry_two.entry_id)
         await hass.async_block_till_done()
-        assert DOMAIN not in hass.data
+        assert not hasattr(entry_two, "runtime_data")
+        assert hass.config_entries.async_loaded_entries(DOMAIN) == []
         for svc in _ALL_SCHEDULE_SERVICES:
-            assert not hass.services.has_service(DOMAIN, svc)
+            assert hass.services.has_service(DOMAIN, svc)
+        with pytest.raises(ServiceValidationError, match="No Dolphin devices"):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_SCHEDULE,
+                {ATTR_TIME: "07:30", ATTR_DAYS: ["Sun"], ATTR_QUANTITY: 40},
+                blocking=True,
+            )
 
     async def test_unload_entry_returns_false_when_platforms_fail_unload(
         self,
         hass: HomeAssistant,
         init_integration: MockConfigEntry,
     ) -> None:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+        coordinator: UpdateCoordinator = init_integration.runtime_data
 
         with patch.object(
             hass.config_entries,
@@ -447,7 +503,7 @@ class TestSetupAndUnloadLifecycle:
             result = await async_unload_entry(hass, init_integration)
 
         assert result is False
-        assert init_integration.entry_id in hass.data[DOMAIN]
+        assert init_integration.runtime_data is coordinator
         assert coordinator.dolphin.session is async_get_clientsession(hass)
         assert not coordinator.dolphin.session.closed
 
@@ -537,7 +593,7 @@ class TestSetupAndUnloadLifecycle:
 
         mock_native_cls.assert_not_called()
         assert mock_config_entry.state is ConfigEntryState.LOADED
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+        coordinator: UpdateCoordinator = mock_config_entry.runtime_data
         assert coordinator.native_api is None
         assert coordinator.native_api_enabled is False
         assert coordinator.timers_synced == set()
@@ -620,7 +676,7 @@ class TestSetupAndUnloadLifecycle:
 
         mock_login.assert_awaited_once()
         assert entry.state is ConfigEntryState.LOADED
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         assert coordinator.native_api is not None
         assert coordinator.native_api_enabled is True
         assert coordinator.timers_synced == {DEVICE_ID_PRIMARY}
@@ -769,7 +825,7 @@ class TestSetupAndUnloadLifecycle:
         ):
             await async_setup_entry(hass, entry)
 
-        assert DOMAIN not in hass.data
+        assert not hasattr(entry, "runtime_data")
         assert not shared_session.closed
         assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
         assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_devices"])) == 1
@@ -781,7 +837,7 @@ class TestSetupAndUnloadLifecycle:
         assert not await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         assert entry.state is ConfigEntryState.SETUP_RETRY
-        assert DOMAIN not in hass.data
+        assert not hasattr(entry, "runtime_data")
         assert not shared_session.closed
         assert entry.entry_id in get_outage_tracker(hass)._down_since
 
@@ -809,8 +865,9 @@ class TestSetupAndUnloadLifecycle:
         await hass.async_block_till_done()
 
         assert entry.state is ConfigEntryState.SETUP_ERROR
-        assert DOMAIN not in hass.data
+        assert not hasattr(entry, "runtime_data")
         assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
+        assert len(list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
 
     async def test_options_update_triggers_config_entry_reload(
         self,
@@ -818,9 +875,7 @@ class TestSetupAndUnloadLifecycle:
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
-        initial_coordinator: UpdateCoordinator = hass.data[DOMAIN][
-            init_integration.entry_id
-        ]
+        initial_coordinator: UpdateCoordinator = init_integration.runtime_data
         assert initial_coordinator.native_api is None
         assert initial_coordinator.native_api_enabled is False
 
@@ -839,16 +894,24 @@ class TestSetupAndUnloadLifecycle:
             "async_reload",
             wraps=hass.config_entries.async_reload,
         ) as mock_reload:
-            hass.config_entries.async_update_entry(
-                init_integration, options={CONF_ENABLE_NATIVE_API: True}
+            step1 = await hass.config_entries.options.async_init(
+                init_integration.entry_id
+            )
+            assert step1["step_id"] == "settings"
+            step2 = await hass.config_entries.options.async_configure(
+                step1["flow_id"],
+                user_input={CONF_ENABLE_NATIVE_API: True},
+            )
+            assert step2["step_id"] == "schedule_label_option"
+            await hass.config_entries.options.async_configure(
+                step2["flow_id"],
+                user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
             )
             await hass.async_block_till_done()
 
             mock_reload.assert_awaited_once_with(init_integration.entry_id)
             assert init_integration.state is ConfigEntryState.LOADED
-            reloaded_coordinator: UpdateCoordinator = hass.data[DOMAIN][
-                init_integration.entry_id
-            ]
+            reloaded_coordinator: UpdateCoordinator = init_integration.runtime_data
             assert reloaded_coordinator is not initial_coordinator
             assert reloaded_coordinator.native_api_enabled is True
             assert "101" in reloaded_coordinator.data[DEVICE_ID_PRIMARY].timers
@@ -875,15 +938,26 @@ class TestSetupAndUnloadLifecycle:
                 suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_102",
             )
 
-            hass.config_entries.async_update_entry(
-                init_integration, options={CONF_ENABLE_NATIVE_API: False}
+            menu = await hass.config_entries.options.async_init(
+                init_integration.entry_id
+            )
+            assert menu["step_id"] == "init"
+            settings_step = await hass.config_entries.options.async_configure(
+                menu["flow_id"],
+                user_input={"next_step_id": "settings"},
+            )
+            assert settings_step["step_id"] == "settings"
+            await hass.config_entries.options.async_configure(
+                settings_step["flow_id"],
+                user_input={
+                    CONF_ENABLE_NATIVE_API: False,
+                    CONF_ENABLE_SCHEDULE_LABEL: False,
+                },
             )
             await hass.async_block_till_done()
 
             assert mock_reload.await_count == 2
-            disabled_coordinator: UpdateCoordinator = hass.data[DOMAIN][
-                init_integration.entry_id
-            ]
+            disabled_coordinator: UpdateCoordinator = init_integration.runtime_data
             assert disabled_coordinator.native_api is None
             assert disabled_coordinator.native_api_enabled is False
             assert ent_reg.async_get(stale_schedule.entity_id) is None
@@ -937,7 +1011,7 @@ class TestUpdateCoordinator:
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+        coordinator: UpdateCoordinator = init_integration.runtime_data
         assert coordinator.data[DEVICE_ID_PRIMARY].temperature == 42.0
         assert coordinator.data[DEVICE_ID_PRIMARY].power is False
 
@@ -965,7 +1039,7 @@ class TestUpdateCoordinator:
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+        coordinator: UpdateCoordinator = init_integration.runtime_data
         water_heater_entity_id = "water_heater.master_boiler"
 
         initial_state = hass.states.get(water_heater_entity_id)
@@ -1059,7 +1133,7 @@ class TestUpdateCoordinator:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         assert set(coordinator.data[DEVICE_ID_PRIMARY].timers.keys()) == {"101", "102"}
 
         # Subsequent successful poll replaces timers with the updated server list.
@@ -1279,7 +1353,7 @@ class TestUpdateCoordinator:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         device = coordinator.data[DEVICE_ID_PRIMARY]
         assert coordinator.settings_synced == {DEVICE_ID_PRIMARY}
         assert coordinator.timers_synced == {DEVICE_ID_PRIMARY}
@@ -1441,7 +1515,7 @@ class TestUpdateCoordinator:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
         assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
         assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
         assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)) == 0
@@ -1518,19 +1592,16 @@ class TestUpdateCoordinator:
         assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
         assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-        assert DOMAIN not in hass.data
+        assert not hasattr(mock_config_entry, "runtime_data")
 
         fake_dolphin_cloud.clear_error(API_ENDPOINTS["is_energy_meter"])
         assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
 
         assert mock_config_entry.state is ConfigEntryState.LOADED
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+        coordinator: UpdateCoordinator = mock_config_entry.runtime_data
         assert coordinator.energy_meters == {DEVICE_ID_PRIMARY: True}
-        assert (
-            hass.states.get(f"sensor.{DEVICE_ID_PRIMARY.lower()}_electric_current")
-            is not None
-        )
+        assert hass.states.get("sensor.master_boiler_electric_current") is not None
 
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
@@ -1541,7 +1612,7 @@ class TestUpdateCoordinator:
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+        coordinator: UpdateCoordinator = init_integration.runtime_data
         assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
         assert coordinator.user is not None
         assert coordinator.user.api == TEST_API_KEY
@@ -1577,7 +1648,7 @@ class TestUpdateCoordinator:
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+        coordinator: UpdateCoordinator = init_integration.runtime_data
         assert coordinator.get_device_name(DEVICE_ID_PRIMARY) == DEVICE_NICKNAME_PRIMARY
 
         fake_dolphin_cloud.set_error(
@@ -1590,6 +1661,41 @@ class TestUpdateCoordinator:
         assert coordinator.last_update_success is False
         assert coordinator.user is None
         assert coordinator.get_device_name(DEVICE_ID_PRIMARY) == DEVICE_NICKNAME_PRIMARY
+
+    async def test_coordinator_runtime_auth_failure_starts_reauth_flow(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+
+        # Simulate API key rotation + rejected credentials on next login attempt.
+        fake_dolphin_cloud.api_key = "rotated-api-key"
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_api_key"],
+            (200, AUTH_FAILED_BODY),
+        )
+
+        # First expired poll triggers DolphinError -> coordinator clears user.
+        now = dt_util.utcnow()
+        async_fire_time_changed(hass, now + UPDATE_INTERVAL)
+        await hass.async_block_till_done()
+        assert coordinator.last_update_success is False
+        assert coordinator.user is None
+
+        # Next poll attempts login -> DolphinAuthError -> ConfigEntryAuthFailed.
+        with pytest.raises(ConfigEntryAuthFailed):
+            await coordinator._async_update_data()
+
+        async_fire_time_changed(hass, now + UPDATE_INTERVAL * 2)
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is False
+        assert (
+            len(list(init_integration.async_get_active_flows(hass, {SOURCE_REAUTH})))
+            == 1
+        )
 
     async def test_outage_tracker_notification_threshold_and_recovery(
         self,

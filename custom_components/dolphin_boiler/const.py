@@ -22,7 +22,6 @@ PLATFORMS: list[Platform] = [
 ]
 
 BINARY_SENSOR_CONNECTIVITY_SUFFIX = "connectivity"
-BINARY_SENSOR_CONNECTIVITY_NAME = "Cloud connection"
 
 MIN_TEMP = 20
 MAX_TEMP = 71
@@ -43,7 +42,6 @@ UNIT_SHOWERS = "showers"
 SHOWER_LABEL_SINGULAR = "Shower"
 SHOWER_LABEL_PLURAL = "Showers"
 SENSOR_AVAILABLE_SHOWERS_SUFFIX = "available_showers"
-SENSOR_AVAILABLE_SHOWERS_NAME = "Available showers"
 SENSOR_AVAILABLE_SHOWERS_ICON = "mdi:shower"
 
 API_AUTH_FAILED = "failed"

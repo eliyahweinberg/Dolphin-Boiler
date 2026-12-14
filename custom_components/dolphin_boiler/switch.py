@@ -5,24 +5,21 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from homeassistant.components.switch import ENTITY_ID_FORMAT, SwitchEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity import async_generate_entity_id
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .API.models import Device
 from .const import (
-    DOMAIN,
     DROP_SWITCH_COUNT,
     SHOWER_TEMP_KEY,
     TITLE_TEMP_SEPARATOR,
 )
-from .coordinator import UpdateCoordinator, build_device_info
+from .coordinator import DolphinConfigEntry, UpdateCoordinator
+from .entity import DolphinEntity
 from .schedules.formatting import format_shower_label, format_temperature_display
 from .timer_switch import (
     TimerEntityMap,
@@ -36,18 +33,17 @@ PARALLEL_UPDATES = 1
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: DolphinConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up Dolphin switch based on a config entry."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     switches: list[SwitchEntity] = []
     timer_entities: TimerEntityMap = {}
 
     if coordinator.data:
         for device, device_data in coordinator.data.items():
             device_switches, device_timers = _build_device_switches(
-                hass,
                 coordinator,
                 device,
                 device_data,
@@ -77,40 +73,20 @@ async def async_setup_entry(
     entry.async_on_unload(coordinator.async_add_listener(sync_helper.sync))
 
 
-class BaseDolphinSwitch(CoordinatorEntity[UpdateCoordinator], SwitchEntity):
+class BaseDolphinSwitch(DolphinEntity, SwitchEntity):
     """Shared base class for Dolphin boiler switch entities."""
 
     def __init__(
         self,
-        hass: HomeAssistant,
         coordinator: UpdateCoordinator,
         device: str,
         *,
         entity_suffix: str,
     ) -> None:
-        super().__init__(coordinator)
-        self._hass = hass
-        self._device = device
+        super().__init__(coordinator, device)
         self._attr_unique_id = (
             f"{Platform.SWITCH}.{device.lower()}_{entity_suffix}"
         )
-        self.entity_id = async_generate_entity_id(
-            ENTITY_ID_FORMAT,
-            f"{device}_{entity_suffix}",
-            hass=hass,
-        )
-        self._attr_device_info = build_device_info(coordinator, device)
-
-    @property
-    def available(self) -> bool:
-        """Return availability."""
-        return super().available and self._get_device() is not None
-
-    def _get_device(self) -> Device | None:
-        """Return the latest coordinator Device payload for this entity."""
-        if not self.coordinator.data:
-            return None
-        return self.coordinator.data.get(self._device)
 
 
 class DropSwitch(BaseDolphinSwitch):
@@ -118,7 +94,6 @@ class DropSwitch(BaseDolphinSwitch):
 
     def __init__(
         self,
-        hass: HomeAssistant,
         coordinator: UpdateCoordinator,
         index: int,
         device: str,
@@ -126,7 +101,6 @@ class DropSwitch(BaseDolphinSwitch):
         self._id = index
         self._is_on = False
         super().__init__(
-            hass,
             coordinator,
             device,
             entity_suffix=f"drop{index}",
@@ -154,7 +128,7 @@ class DropSwitch(BaseDolphinSwitch):
             return label
         temp_display = format_temperature_display(
             shower_temperature,
-            self._hass.config.units.temperature_unit,
+            self.coordinator.hass.config.units.temperature_unit,
         )
         return f"{label}{TITLE_TEMP_SEPARATOR}{temp_display}"
 
@@ -233,18 +207,16 @@ class DropSwitch(BaseDolphinSwitch):
 
 
 class ShabbatSwitch(BaseDolphinSwitch):
-    _attr_name = "Sabbath mode"
+    _attr_translation_key = "sabbath_mode"
     _attr_icon = "mdi:star-david"
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(
         self,
-        hass: HomeAssistant,
         coordinator: UpdateCoordinator,
         device: str,
     ) -> None:
         super().__init__(
-            hass,
             coordinator,
             device,
             entity_suffix="sabbath_mode",
@@ -282,18 +254,16 @@ class ShabbatSwitch(BaseDolphinSwitch):
 
 
 class FixedTemperature(BaseDolphinSwitch):
-    _attr_name = "Fixed temperature"
+    _attr_translation_key = "fixed_temperature"
     _attr_icon = "mdi:home-thermometer-outline"
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(
         self,
-        hass: HomeAssistant,
         coordinator: UpdateCoordinator,
         device: str,
     ) -> None:
         super().__init__(
-            hass,
             coordinator,
             device,
             entity_suffix="fixed_temperature",
@@ -334,7 +304,6 @@ class FixedTemperature(BaseDolphinSwitch):
 
 
 def _build_device_switches(
-    hass: HomeAssistant,
     coordinator: UpdateCoordinator,
     device: str,
     device_data: Device,
@@ -342,18 +311,15 @@ def _build_device_switches(
     """Build standard and timer switch entities for a single device."""
     switches: list[SwitchEntity] = [
         ShabbatSwitch(
-            hass=hass,
             coordinator=coordinator,
             device=device,
         ),
         FixedTemperature(
-            hass=hass,
             coordinator=coordinator,
             device=device,
         ),
         *(
             DropSwitch(
-                hass=hass,
                 coordinator=coordinator,
                 index=index,
                 device=device,
@@ -365,7 +331,6 @@ def _build_device_switches(
 
     if coordinator.native_api_enabled:
         native_switches, timer_entities = build_timer_switches(
-            hass,
             coordinator,
             device,
             device_data,

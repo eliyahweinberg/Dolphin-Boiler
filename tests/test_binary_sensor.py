@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.binary_sensor import (
+from homeassistant.components.binary_sensor.const import (
     DOMAIN as BINARY_SENSOR_DOMAIN,
 )
-from homeassistant.components.binary_sensor import (
+from homeassistant.components.binary_sensor.const import (
     BinarySensorDeviceClass,
 )
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, EntityCategory
@@ -18,7 +18,6 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin_boiler.binary_sensor import async_setup_entry
 from custom_components.dolphin_boiler.const import (
-    BINARY_SENSOR_CONNECTIVITY_NAME,
     BINARY_SENSOR_CONNECTIVITY_SUFFIX,
     DOMAIN,
     MANUFACTURER,
@@ -31,7 +30,8 @@ from tests.fixtures.api_responses import (
     DEVICE_NICKNAME_PRIMARY,
 )
 
-ENTITY_ID = (
+ENTITY_ID = "binary_sensor.master_boiler_cloud_connection"
+UNIQUE_ID = (
     f"binary_sensor.{DEVICE_ID_PRIMARY.lower()}_{BINARY_SENSOR_CONNECTIVITY_SUFFIX}"
 )
 
@@ -47,7 +47,7 @@ async def test_connectivity_binary_sensor_registration(
     entry = ent_reg.async_get(ENTITY_ID)
     assert entry is not None
     assert entry.domain == BINARY_SENSOR_DOMAIN
-    assert entry.unique_id == ENTITY_ID
+    assert entry.unique_id == UNIQUE_ID
     assert entry.entity_category is EntityCategory.DIAGNOSTIC
 
     assert entry.device_id is not None
@@ -62,8 +62,8 @@ async def test_connectivity_binary_sensor_registration(
     assert state.state == STATE_ON
     assert state.attributes["device_class"] == BinarySensorDeviceClass.CONNECTIVITY
     assert state.attributes["friendly_name"] in {
-        BINARY_SENSOR_CONNECTIVITY_NAME,
-        f"{DEVICE_NICKNAME_PRIMARY} {BINARY_SENSOR_CONNECTIVITY_NAME}",
+        "Cloud connection",
+        f"{DEVICE_NICKNAME_PRIMARY} Cloud connection",
     }
 
 
@@ -73,7 +73,7 @@ async def test_connectivity_binary_sensor_tracks_outage_and_recovery(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """CloudConnectivity flips 'off' on outage and 'on' on recovery."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
 
     assert hass.states.get(ENTITY_ID).state == STATE_ON  # type: ignore[union-attr]
 
@@ -104,7 +104,7 @@ async def test_connectivity_binary_sensor_empty_data_guard(
     init_integration: MockConfigEntry,
 ) -> None:
     """async_setup_entry adds no entities when coordinator.data is empty."""
-    coordinator: UpdateCoordinator = hass.data[DOMAIN][init_integration.entry_id]
+    coordinator: UpdateCoordinator = init_integration.runtime_data
     coordinator.data = {}
     added: list[Any] = []
     await async_setup_entry(hass, init_integration, added.extend)

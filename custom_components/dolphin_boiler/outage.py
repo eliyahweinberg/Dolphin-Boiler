@@ -7,10 +7,11 @@ from datetime import datetime
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN, OFFLINE_NOTIFY_AFTER
 
-_OUTAGE_TRACKER_KEY = f"{DOMAIN}_outage_tracker"
+_OUTAGE_TRACKER_KEY: HassKey[OutageTracker] = HassKey(f"{DOMAIN}_outage_tracker")
 
 
 class OutageTracker:
@@ -55,8 +56,7 @@ class OutageTracker:
 
 def get_outage_tracker(hass: HomeAssistant) -> OutageTracker:
     """Return the Home Assistant-wide OutageTracker singleton."""
-    tracker = hass.data.get(_OUTAGE_TRACKER_KEY)
-    if not isinstance(tracker, OutageTracker):
+    if (tracker := hass.data.get(_OUTAGE_TRACKER_KEY)) is None:
         tracker = OutageTracker(hass)
         hass.data[_OUTAGE_TRACKER_KEY] = tracker
     return tracker
