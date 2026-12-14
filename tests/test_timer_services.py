@@ -11,8 +11,10 @@ from unittest.mock import patch
 import aiohttp
 import pytest
 import yaml
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import service as ha_service
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -182,11 +184,11 @@ async def _setup_entry(
     return entry
 
 
-async def test_services_registered_described_and_removed_on_last_unload(
+async def test_services_registered_described_and_remain_after_last_unload(
     hass: HomeAssistant,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """Register services, expose YAML descriptions, and unregister on last unload."""
+    """Register services, expose YAML descriptions, and validate after unload."""
     fake_dolphin_cloud.valid_credentials["user1@example.com"] = TEST_PASSWORD
     fake_dolphin_cloud.valid_credentials["user2@example.com"] = TEST_PASSWORD
     entry1 = await _setup_entry(
@@ -206,14 +208,25 @@ async def test_services_registered_described_and_removed_on_last_unload(
     # Unloading first entry preserves domain services while second entry remains.
     assert await hass.config_entries.async_unload(entry1.entry_id)
     await hass.async_block_till_done()
+    assert not hasattr(entry1, "runtime_data")
     for svc in _ALL_SCHEDULE_SERVICES:
         assert hass.services.has_service(DOMAIN, svc)
 
-    # Unloading last entry removes all domain schedule services.
+    # Unloading last entry keeps domain services registered; calling them raises
+    # ServiceValidationError when no loaded entries remain.
     assert await hass.config_entries.async_unload(entry2.entry_id)
     await hass.async_block_till_done()
+    assert not hasattr(entry2, "runtime_data")
     for svc in _ALL_SCHEDULE_SERVICES:
-        assert not hass.services.has_service(DOMAIN, svc)
+        assert hass.services.has_service(DOMAIN, svc)
+
+    with pytest.raises(ServiceValidationError, match="No Dolphin devices"):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_SCHEDULE,
+            {ATTR_TIME: "07:30", ATTR_DAYS: ["Sun"], ATTR_QUANTITY: 40},
+            blocking=True,
+        )
 
 
 async def test_set_timer_recurring_once_and_refreshes_entities(
@@ -223,7 +236,8 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
     """set_timer validates payload, calls native API, refreshes, and adds entity."""
     entry = await _setup_entry(hass, fake_dolphin_cloud, timers=[])
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
+        ent_reg = er.async_get(hass)
         fake_dolphin_cloud.set_error(ENDPOINT_SET_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
@@ -257,12 +271,13 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
         assert calls[0].data["day"] == "Sun,Tue"
         assert calls[0].data["isOnce"] == "0"
         assert calls[0].data["quantity"] == "55"
-        assert (
-            hass.states.get(
-                f"switch.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}201"
-            )
-            is not None
+        entity_201 = ent_reg.async_get_entity_id(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}201",
         )
+        assert entity_201 is not None
+        assert hass.states.get(entity_201) is not None
 
         # One-time schedule with HH:MM:SS and boundary quantity=MAX_TEMP.
         fake_dolphin_cloud.set_error(
@@ -299,12 +314,13 @@ async def test_set_timer_recurring_once_and_refreshes_entities(
         await hass.async_block_till_done()
 
         assert "202" in coordinator.data[DEVICE_ID_PRIMARY].timers
-        assert (
-            hass.states.get(
-                f"switch.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}202"
-            )
-            is not None
+        entity_202 = ent_reg.async_get_entity_id(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}202",
         )
+        assert entity_202 is not None
+        assert hass.states.get(entity_202) is not None
 
         calls = fake_dolphin_cloud.get_calls(ENDPOINT_SET_TIMER)
         assert len(calls) == 2
@@ -325,7 +341,14 @@ async def test_edit_and_delete_timer_services(
     """edit_timer and delete_timer invoke native API endpoints and refresh."""
     entry = await _setup_entry(hass, fake_dolphin_cloud, timers=[_timer_dict("101")])
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
+        ent_reg = er.async_get(hass)
+        entity_101 = ent_reg.async_get_entity_id(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
+        )
+        assert entity_101 is not None
         fake_dolphin_cloud.set_error(ENDPOINT_EDIT_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(ENDPOINT_DELETE_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(
@@ -387,11 +410,14 @@ async def test_edit_and_delete_timer_services(
         assert delete_calls[0].data is not None
         assert delete_calls[0].data["ID"] == "101"
         assert (
-            hass.states.get(
-                f"switch.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101"
+            ent_reg.async_get_entity_id(
+                Platform.SWITCH,
+                DOMAIN,
+                f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
             )
             is None
         )
+        assert hass.states.get(entity_101) is None
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -458,7 +484,7 @@ async def test_multi_device_and_missing_device_resolution(
     with patch.object(aiohttp.ClientSession, "request", new=cloud.request_context):
         entry = await _setup_entry(hass, cloud, timers=[])
         try:
-            coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+            coordinator: UpdateCoordinator = entry.runtime_data
 
             # Multiple devices without device_name -> error.
             with pytest.raises(ServiceValidationError, match="Multiple Dolphin"):
@@ -907,7 +933,7 @@ async def test_edit_and_delete_timer_ownership_validation(
     assert await hass.config_entries.async_setup(unsynced_entry.entry_id)
     await hass.async_block_till_done()
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][unsynced_entry.entry_id]
+        coordinator: UpdateCoordinator = unsynced_entry.runtime_data
         assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
 
         await hass.services.async_call(
@@ -1016,7 +1042,8 @@ async def test_fixed_schedule_services_end_to_end(
         hass, fake_dolphin_cloud, fixed_mode=True, fixed_timers=[]
     )
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator: UpdateCoordinator = entry.runtime_data
+        ent_reg = er.async_get(hass)
         fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
         fake_dolphin_cloud.set_error(ENDPOINT_DELETE_FIXED_TIMER, _done_ok())
@@ -1070,12 +1097,13 @@ async def test_fixed_schedule_services_end_to_end(
         assert set_calls[0].data["appVersion"] == "3.6"
         assert set_calls[0].data["isTemperatureReduction"] == "0"
         assert set_calls[0].data["maxShowers"] == "0"
-        assert (
-            hass.states.get(
-                f"switch.{DEVICE_ID_PRIMARY.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201"
-            )
-            is not None
+        entity_201 = ent_reg.async_get_entity_id(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{FIXED_SCHEDULE_UNIQUE_ID_MARKER}201",
         )
+        assert entity_201 is not None
+        assert hass.states.get(entity_201) is not None
 
         # 2. target_time_only=True computes 23:59->00:00 and forces isTargetOnStart="1"
         await hass.services.async_call(
@@ -1502,7 +1530,7 @@ async def test_fixed_schedule_ownership_and_cross_mode_validation(
     assert await hass.config_entries.async_setup(unsynced_entry.entry_id)
     await hass.async_block_till_done()
     try:
-        coordinator: UpdateCoordinator = hass.data[DOMAIN][unsynced_entry.entry_id]
+        coordinator: UpdateCoordinator = unsynced_entry.runtime_data
         assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
         assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
 

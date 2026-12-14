@@ -13,7 +13,15 @@ CONF_ENABLE_SCHEDULE_LABEL = "enable_schedule_label"
 CONF_SCHEDULE_LABEL_NAME = "schedule_label_name"
 
 UPDATE_INTERVAL = timedelta(seconds=30)
-PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.WATER_HEATER]
+OFFLINE_NOTIFY_AFTER = timedelta(minutes=2)
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.SWITCH,
+    Platform.SENSOR,
+    Platform.WATER_HEATER,
+]
+
+BINARY_SENSOR_CONNECTIVITY_SUFFIX = "connectivity"
 
 MIN_TEMP = 20
 MAX_TEMP = 71
@@ -34,7 +42,6 @@ UNIT_SHOWERS = "showers"
 SHOWER_LABEL_SINGULAR = "Shower"
 SHOWER_LABEL_PLURAL = "Showers"
 SENSOR_AVAILABLE_SHOWERS_SUFFIX = "available_showers"
-SENSOR_AVAILABLE_SHOWERS_NAME = "Available showers"
 SENSOR_AVAILABLE_SHOWERS_ICON = "mdi:shower"
 
 API_AUTH_FAILED = "failed"

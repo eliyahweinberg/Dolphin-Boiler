@@ -319,6 +319,8 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
             PARAM_BEGIN_TIME: _normalize_hhmm(begin_time),
             PARAM_END_TIME: _normalize_hhmm(end_time),
             PARAM_IS_TARGET_ON_START: self._format_api_bool(is_target_on_start),
+            # PARAM_IS_TEMPERATURE_REDUCTION and PARAM_MAX_SHOWERS require a paid
+            # Dolphin subscription and are not supported; send "0".
             PARAM_IS_TEMPERATURE_REDUCTION: API_BOOL_FALSE,
             PARAM_MAX_SHOWERS: API_BOOL_FALSE,
             PARAM_TEMPERATURE: str(temperature),
