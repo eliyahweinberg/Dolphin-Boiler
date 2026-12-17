@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,7 +21,7 @@ from homeassistant.const import (
     Platform,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
@@ -355,23 +356,57 @@ async def test_fixed_temperature_switch_turn_on_off_and_failure(
     assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is False
 
 
-async def test_drop_switch_turn_on_off_and_validation(
+async def test_drop_switch_preset_behavior(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """DropSwitch stays available while heating, validates turn-on, and syncs state."""
+    """DropSwitch acts as a mutually exclusive manual heating preset."""
     coordinator: UpdateCoordinator = init_integration.runtime_data
 
-    # Current temp is 42°C; drop1 is 38°C (< 42) -> raises ServiceValidationError.
-    with pytest.raises(ServiceValidationError, match="hotter than"):
+    with caplog.at_level(
+        logging.DEBUG, logger="custom_components.dolphin_boiler.switch"
+    ):
+        # Current temp is 42°C; drop1 is 38°C (< 42) -> bounces OFF with DEBUG log.
+        caplog.clear()
         await hass.services.async_call(
             SWITCH_DOMAIN,
             SERVICE_TURN_ON,
             {ATTR_ENTITY_ID: drop_entity_id(1)},
             blocking=True,
         )
-    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+        await hass.async_block_till_done()
+        assert hass.states.get(drop_entity_id(1)).state == STATE_OFF  # type: ignore[union-attr]
+        assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+        assert any(
+            r.levelno == logging.DEBUG and "Skipping drop switch 1" in r.message
+            for r in caplog.records
+        )
+
+        # Current temp equals drop2 (44°C == 44°C) -> also bounces OFF with DEBUG log.
+        fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Temperature=44)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        caplog.clear()
+        await hass.services.async_call(
+            SWITCH_DOMAIN,
+            SERVICE_TURN_ON,
+            {ATTR_ENTITY_ID: drop_entity_id(2)},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get(drop_entity_id(2)).state == STATE_OFF  # type: ignore[union-attr]
+        assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+        assert any(
+            r.levelno == logging.DEBUG and "Skipping drop switch 2" in r.message
+            for r in caplog.records
+        )
+
+    # Restore baseline water temperature (42°C).
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Temperature=42)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
 
     # Drop 3 is 50°C (>= 42); failed API call raises and leaves state OFF.
     fake_dolphin_cloud.queue_response(
@@ -386,7 +421,7 @@ async def test_drop_switch_turn_on_off_and_validation(
         )
     assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # Successful turn on of drop 3 -> peer drop switches STAY AVAILABLE (STATE_OFF).
+    # Successful turn on of drop 3 -> drop 3 ON, peers stay available (OFF).
     await hass.services.async_call(
         SWITCH_DOMAIN,
         SERVICE_TURN_ON,
@@ -400,19 +435,60 @@ async def test_drop_switch_turn_on_off_and_validation(
     assert on_calls[1].data is not None
     assert on_calls[1].data["temperature"] == 50
     assert hass.states.get(drop_entity_id(3)).state == STATE_ON  # type: ignore[union-attr]
-    assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
+    for idx in (1, 2, 4, 5, 6):
+        assert hass.states.get(drop_entity_id(idx)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # Attempting to turn on drop 4 while already heating raises ServiceValidationError.
-    with pytest.raises(ServiceValidationError, match="already heating"):
-        await hass.services.async_call(
-            SWITCH_DOMAIN,
-            SERVICE_TURN_ON,
-            {ATTR_ENTITY_ID: drop_entity_id(4)},
-            blocking=True,
-        )
+    # Re-calling turn_on on already-ON drop 3 is a no-op (no duplicate API call).
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: drop_entity_id(3)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
     assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])) == 2
+    assert hass.states.get(drop_entity_id(3)).state == STATE_ON  # type: ignore[union-attr]
 
-    # Failed turnOffManually raises and leaves drop 3 ON.
+    # Turning on drop 4 (56°C) while drop 3 is active retargets and turns drop 3 OFF.
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: drop_entity_id(4)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 3
+    assert on_calls[2].data is not None
+    assert on_calls[2].data["temperature"] == 56
+    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
+    assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
+
+    # Turning on drop 1 (38°C, already reached) while drop 4 is active bounces OFF,
+    # makes no API call, and leaves drop 4 ON.
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: drop_entity_id(1)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])) == 3
+    assert hass.states.get(drop_entity_id(1)).state == STATE_OFF  # type: ignore[union-attr]
+    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
+
+    # Calling turn_off on already-OFF peer (drop 3) is a no-op and leaves drop 4 ON.
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_OFF,
+        {ATTR_ENTITY_ID: drop_entity_id(3)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"]) == []
+    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
+
+    # Failed turnOffManually on active drop 4 raises and leaves drop 4 ON.
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_off_manually"], (500, "err")
     )
@@ -420,33 +496,32 @@ async def test_drop_switch_turn_on_off_and_validation(
         await hass.services.async_call(
             SWITCH_DOMAIN,
             SERVICE_TURN_OFF,
-            {ATTR_ENTITY_ID: drop_entity_id(3)},
+            {ATTR_ENTITY_ID: drop_entity_id(4)},
             blocking=True,
         )
-    assert hass.states.get(drop_entity_id(3)).state == STATE_ON  # type: ignore[union-attr]
+    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
 
-    # Turn off drop 3 -> calls turnOffManually and sets drop 3 OFF.
+    # Successful turn_off on active drop 4 calls turnOffManually and sets drop 4 OFF.
     await hass.services.async_call(
         SWITCH_DOMAIN,
         SERVICE_TURN_OFF,
-        {ATTR_ENTITY_ID: drop_entity_id(3)},
+        {ATTR_ENTITY_ID: drop_entity_id(4)},
         blocking=True,
     )
     await coordinator.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
+    assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"])) == 2
     assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # External / app heating to drop 4 (56°C) reflects drop 4 ON and peers OFF.
+    # External heating (even 56°C matching drop 4 or 65°C) leaves ALL drops OFF.
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY, Power="ON", targetTemperature=56
     )
     await coordinator.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
-    assert hass.states.get(drop_entity_id(3)).state == STATE_OFF  # type: ignore[union-attr]
+    for idx in range(1, 7):
+        assert hass.states.get(drop_entity_id(idx)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # External heating to non-drop temp (65°C) leaves all drops OFF and available.
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY, Power="ON", targetTemperature=65
     )
@@ -455,11 +530,97 @@ async def test_drop_switch_turn_on_off_and_validation(
     for idx in range(1, 7):
         assert hass.states.get(drop_entity_id(idx)).state == STATE_OFF  # type: ignore[union-attr]
 
-    # Cloud reports Power=OFF externally -> drop switches all report OFF.
-    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Power="OFF")
+    # Turning on drop 4 while external heating (Power="ON", target=65, temp=42)
+    # is active succeeds and sets drop 4 ON.
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: drop_entity_id(4)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
+
+    # External targetTemperature change (65°C) while drop 4 is ON clears drop 4 OFF.
+    fake_dolphin_cloud.set_device_state(
+        DEVICE_ID_PRIMARY, Power="ON", targetTemperature=65
+    )
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
+
+    # Re-activate drop 4, then external Power="OFF" clears all drop switches to OFF.
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: drop_entity_id(4)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(drop_entity_id(4)).state == STATE_ON  # type: ignore[union-attr]
+
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Power="OFF")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    for idx in range(1, 7):
+        assert hass.states.get(drop_entity_id(idx)).state == STATE_OFF  # type: ignore[union-attr]
+
+
+async def test_coordinator_sync_active_drops_clears_on_mode_or_removal(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Coordinator clears active drop on shabbat, fixedTemperature, or removal."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+
+    # Activate drop 4, then enable shabbat mode -> active drop is cleared.
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: drop_entity_id(4)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 4
+
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Shabbat="ON")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+    assert hass.states.get(drop_entity_id(4)).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
+
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Shabbat="OFF")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
+
+    # Activate drop 4, then enable fixedTemperature -> active drop is cleared.
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: drop_entity_id(4)},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 4
+
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, fixedTemperature="ON")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+    assert hass.states.get(drop_entity_id(4)).state == STATE_UNAVAILABLE  # type: ignore[union-attr]
+
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, fixedTemperature="OFF")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(drop_entity_id(4)).state == STATE_OFF  # type: ignore[union-attr]
+
+    # Removing device from coordinator data clears stale active drop entry.
+    coordinator.set_active_drop(DEVICE_ID_PRIMARY, 4, 56.0)
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 4
+    coordinator._sync_active_drops({})
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
 
 
 async def test_switch_missing_data_and_edge_guards(
@@ -482,12 +643,15 @@ async def test_switch_missing_data_and_edge_guards(
     coordinator.data[DEVICE_ID_PRIMARY]._targetTemperature = None
     await fixed.async_turn_on()
 
-    # DropSwitch with temperature=None and power=True, targetTemperature=None ->
-    # falls back to _is_on.
+    # DropSwitch with temperature=None -> async_turn_on records active drop
+    # and is_on reflects it when power=True (and False when power=False).
     coordinator.data[DEVICE_ID_PRIMARY]._temperature = None
     coordinator.data[DEVICE_ID_PRIMARY].power = False
     await drop.async_turn_on()
-    assert drop._is_on is True
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 1
+    assert drop.is_on is True
+    coordinator.data[DEVICE_ID_PRIMARY].power = False
+    assert drop.is_on is False
     coordinator.data[DEVICE_ID_PRIMARY].power = True
     coordinator.data[DEVICE_ID_PRIMARY]._targetTemperature = None
     assert drop.is_on is True
@@ -2137,8 +2301,6 @@ async def test_drop_switch_parses_string_temps_and_ignores_malformed_entries(
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
     """DropSwitch accepts numeric string temps and rejects bool/NaN/non-dict items."""
-    from homeassistant.exceptions import ServiceValidationError
-
     coordinator: UpdateCoordinator = init_integration.runtime_data
     device = coordinator.data[DEVICE_ID_PRIMARY]
 
@@ -2162,16 +2324,18 @@ async def test_drop_switch_parses_string_temps_and_ignores_malformed_entries(
     drop1, drop2, drop3, drop4 = drops
 
     assert drop1.available is True
-    assert drop1.is_on is True
+    assert drop1.is_on is False
     assert drop1.name == "1 Shower · 50°"
     assert drop2.available is False
     assert drop3.available is False
     assert drop4.available is False
 
-    # Turning on while heating with targetTemperature=None does not print "None°C".
+    # Turning on drop1 works even when already heating with targetTemperature=None.
     device._targetTemperature = None
-    with pytest.raises(
-        ServiceValidationError,
-        match="The boiler is already heating; turn it off first",
-    ):
-        await drop1.async_turn_on()
+    await drop1.async_turn_on()
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 1
+    assert drop1.is_on is True
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 1
+    assert on_calls[0].data is not None
+    assert on_calls[0].data["temperature"] == 50.0
