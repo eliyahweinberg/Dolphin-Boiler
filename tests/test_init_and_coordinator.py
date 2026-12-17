@@ -4,30 +4,31 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryError,
     ConfigEntryNotReady,
     ServiceValidationError,
 )
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
+from syrupy.assertion import SnapshotAssertion
 
 from custom_components.dolphin_boiler import async_setup_entry, async_unload_entry
 from custom_components.dolphin_boiler.API.dolphin import Dolphin
@@ -96,6 +97,27 @@ def _native_login_ok(token: str = "native-session-token") -> tuple[int, str]:
 def _native_login_failed() -> tuple[int, str]:
     """Return a failed /API/login.php response tuple."""
     return (200, json.dumps({"Error": "Invalid authentication"}))
+
+
+def _track_persistent_notifications(
+    hass: HomeAssistant,
+) -> dict[str, persistent_notification.Notification]:
+    """Track active persistent notifications via HA's public callback API."""
+    active: dict[str, persistent_notification.Notification] = {}
+
+    @callback
+    def _on_update(
+        update_type: persistent_notification.UpdateType,
+        notifications: dict[str, persistent_notification.Notification],
+    ) -> None:
+        if update_type is persistent_notification.UpdateType.REMOVED:
+            for notification_id in notifications:
+                active.pop(notification_id, None)
+        else:
+            active.update(notifications)
+
+    persistent_notification.async_register_callback(hass, _on_update)
+    return active
 
 
 def _sample_timer_dict(
@@ -508,9 +530,23 @@ class TestSetupAndUnloadLifecycle:
         assert coordinator.dolphin.session is async_get_clientsession(hass)
         assert not coordinator.dolphin.session.closed
 
+    async def test_device_registry_snapshot(
+        self,
+        init_integration: MockConfigEntry,
+        device_registry: dr.DeviceRegistry,
+        snapshot: SnapshotAssertion,
+    ) -> None:
+        """Snapshot the primary Dolphin device registry entry."""
+        device_entry = device_registry.async_get_device_by_identifier(
+            (DOMAIN, DEVICE_ID_PRIMARY), init_integration.entry_id
+        )
+        assert device_entry is not None
+        assert device_entry == snapshot
+
     async def test_setup_native_disabled_skips_client_and_cleans_stale_timers(
         self,
         hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
         mock_config_entry: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
@@ -524,22 +560,21 @@ class TestSetupAndUnloadLifecycle:
         )
         other_entry.add_to_hass(hass)
 
-        ent_reg = er.async_get(hass)
-        stale_schedule = ent_reg.async_get_or_create(
+        stale_schedule = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
             config_entry=mock_config_entry,
             suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_schedule_101",
         )
-        stale_legacy_timer = ent_reg.async_get_or_create(
+        stale_legacy_timer = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{LEGACY_TIMER_UNIQUE_ID_MARKER}102",
             config_entry=mock_config_entry,
             suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_timer_102",
         )
-        stale_fixed_schedule = ent_reg.async_get_or_create(
+        stale_fixed_schedule = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             (
@@ -549,7 +584,7 @@ class TestSetupAndUnloadLifecycle:
             config_entry=mock_config_entry,
             suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_201",
         )
-        stale_mode_switch = ent_reg.async_get_or_create(
+        stale_mode_switch = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             (
@@ -561,14 +596,14 @@ class TestSetupAndUnloadLifecycle:
                 f"{DEVICE_ID_PRIMARY.lower()}{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
             ),
         )
-        other_entry_schedule = ent_reg.async_get_or_create(
+        other_entry_schedule = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.dolphin_002{SCHEDULE_UNIQUE_ID_MARKER}201",
             config_entry=other_entry,
             suggested_object_id="dolphin_002_schedule_201",
         )
-        other_entry_legacy_timer = ent_reg.async_get_or_create(
+        other_entry_legacy_timer = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.dolphin_002{LEGACY_TIMER_UNIQUE_ID_MARKER}202",
@@ -576,7 +611,7 @@ class TestSetupAndUnloadLifecycle:
             suggested_object_id="dolphin_002_timer_202",
         )
         preserved_switches = {
-            suffix: ent_reg.async_get_or_create(
+            suffix: entity_registry.async_get_or_create(
                 Platform.SWITCH,
                 DOMAIN,
                 f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}_{suffix}",
@@ -602,14 +637,14 @@ class TestSetupAndUnloadLifecycle:
         assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
         assert fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS) == []
 
-        assert ent_reg.async_get(stale_schedule.entity_id) is None
-        assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
-        assert ent_reg.async_get(stale_fixed_schedule.entity_id) is None
-        assert ent_reg.async_get(stale_mode_switch.entity_id) is None
-        assert ent_reg.async_get(other_entry_schedule.entity_id) is not None
-        assert ent_reg.async_get(other_entry_legacy_timer.entity_id) is not None
+        assert entity_registry.async_get(stale_schedule.entity_id) is None
+        assert entity_registry.async_get(stale_legacy_timer.entity_id) is None
+        assert entity_registry.async_get(stale_fixed_schedule.entity_id) is None
+        assert entity_registry.async_get(stale_mode_switch.entity_id) is None
+        assert entity_registry.async_get(other_entry_schedule.entity_id) is not None
+        assert entity_registry.async_get(other_entry_legacy_timer.entity_id) is not None
         for suffix, original_entry in preserved_switches.items():
-            current_entry = ent_reg.async_get(original_entry.entity_id)
+            current_entry = entity_registry.async_get(original_entry.entity_id)
             assert current_entry is not None, f"Missing preserved switch {suffix}"
             assert current_entry.id == original_entry.id
 
@@ -619,6 +654,7 @@ class TestSetupAndUnloadLifecycle:
     async def test_setup_native_enabled_logs_in_and_populates_timers(
         self,
         hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
         entry = MockConfigEntry(
@@ -631,8 +667,7 @@ class TestSetupAndUnloadLifecycle:
         )
         entry.add_to_hass(hass)
 
-        ent_reg = er.async_get(hass)
-        existing_timer = ent_reg.async_get_or_create(
+        existing_timer = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
@@ -698,7 +733,7 @@ class TestSetupAndUnloadLifecycle:
         )
         assert timers["102"].is_active is False
         assert timers["102"].is_once is True
-        assert ent_reg.async_get(existing_timer.entity_id) is not None
+        assert entity_registry.async_get(existing_timer.entity_id) is not None
 
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -707,6 +742,7 @@ class TestSetupAndUnloadLifecycle:
     async def test_setup_native_disabled_preserves_device_with_timer_in_name(
         self,
         hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
         empty_devices: bool,
     ) -> None:
         device_name = "MY_TIMER_SCHEDULE_BOILER"
@@ -727,22 +763,21 @@ class TestSetupAndUnloadLifecycle:
         )
         entry.add_to_hass(hass)
 
-        ent_reg = er.async_get(hass)
-        stale_schedule = ent_reg.async_get_or_create(
+        stale_schedule = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{device_name.lower()}{SCHEDULE_UNIQUE_ID_MARKER}101",
             config_entry=entry,
             suggested_object_id=f"{device_name.lower()}_schedule_101",
         )
-        stale_legacy_timer = ent_reg.async_get_or_create(
+        stale_legacy_timer = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{device_name.lower()}{LEGACY_TIMER_UNIQUE_ID_MARKER}102",
             config_entry=entry,
             suggested_object_id=f"{device_name.lower()}_timer_102",
         )
-        stale_fixed_schedule = ent_reg.async_get_or_create(
+        stale_fixed_schedule = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             (
@@ -752,7 +787,7 @@ class TestSetupAndUnloadLifecycle:
             config_entry=entry,
             suggested_object_id=f"{device_name.lower()}_fixed_schedule_201",
         )
-        stale_mode_switch = ent_reg.async_get_or_create(
+        stale_mode_switch = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             (
@@ -765,7 +800,7 @@ class TestSetupAndUnloadLifecycle:
             ),
         )
         preserved_switches = {
-            suffix: ent_reg.async_get_or_create(
+            suffix: entity_registry.async_get_or_create(
                 Platform.SWITCH,
                 DOMAIN,
                 f"{Platform.SWITCH}.{device_name.lower()}_{suffix}",
@@ -779,12 +814,12 @@ class TestSetupAndUnloadLifecycle:
             assert await hass.config_entries.async_setup(entry.entry_id)
             await hass.async_block_till_done()
 
-        assert ent_reg.async_get(stale_schedule.entity_id) is None
-        assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
-        assert ent_reg.async_get(stale_fixed_schedule.entity_id) is None
-        assert ent_reg.async_get(stale_mode_switch.entity_id) is None
+        assert entity_registry.async_get(stale_schedule.entity_id) is None
+        assert entity_registry.async_get(stale_legacy_timer.entity_id) is None
+        assert entity_registry.async_get(stale_fixed_schedule.entity_id) is None
+        assert entity_registry.async_get(stale_mode_switch.entity_id) is None
         for suffix, original_entry in preserved_switches.items():
-            current_entry = ent_reg.async_get(original_entry.entity_id)
+            current_entry = entity_registry.async_get(original_entry.entity_id)
             assert current_entry is not None, f"Missing preserved switch {suffix}"
             assert current_entry.id == original_entry.id
 
@@ -921,6 +956,7 @@ class TestSetupAndUnloadLifecycle:
     async def test_options_update_triggers_config_entry_reload(
         self,
         hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
@@ -946,12 +982,12 @@ class TestSetupAndUnloadLifecycle:
             step1 = await hass.config_entries.options.async_init(
                 init_integration.entry_id
             )
-            assert step1["step_id"] == "settings"
+            assert step1.get("step_id") == "settings"
             step2 = await hass.config_entries.options.async_configure(
                 step1["flow_id"],
                 user_input={CONF_ENABLE_NATIVE_API: True},
             )
-            assert step2["step_id"] == "schedule_label_option"
+            assert step2.get("step_id") == "schedule_label_option"
             await hass.config_entries.options.async_configure(
                 step2["flow_id"],
                 user_input={CONF_ENABLE_SCHEDULE_LABEL: False},
@@ -965,8 +1001,7 @@ class TestSetupAndUnloadLifecycle:
             assert reloaded_coordinator.native_api_enabled is True
             assert "101" in reloaded_coordinator.data[DEVICE_ID_PRIMARY].timers
 
-            ent_reg = er.async_get(hass)
-            stale_schedule = ent_reg.async_get_or_create(
+            stale_schedule = entity_registry.async_get_or_create(
                 Platform.SWITCH,
                 DOMAIN,
                 (
@@ -976,7 +1011,7 @@ class TestSetupAndUnloadLifecycle:
                 config_entry=init_integration,
                 suggested_object_id=f"{DEVICE_ID_PRIMARY.lower()}_schedule_101",
             )
-            stale_legacy_timer = ent_reg.async_get_or_create(
+            stale_legacy_timer = entity_registry.async_get_or_create(
                 Platform.SWITCH,
                 DOMAIN,
                 (
@@ -990,12 +1025,12 @@ class TestSetupAndUnloadLifecycle:
             menu = await hass.config_entries.options.async_init(
                 init_integration.entry_id
             )
-            assert menu["step_id"] == "init"
+            assert menu.get("step_id") == "init"
             settings_step = await hass.config_entries.options.async_configure(
                 menu["flow_id"],
                 user_input={"next_step_id": "settings"},
             )
-            assert settings_step["step_id"] == "settings"
+            assert settings_step.get("step_id") == "settings"
             await hass.config_entries.options.async_configure(
                 settings_step["flow_id"],
                 user_input={
@@ -1009,8 +1044,8 @@ class TestSetupAndUnloadLifecycle:
             disabled_coordinator: UpdateCoordinator = init_integration.runtime_data
             assert disabled_coordinator.native_api is None
             assert disabled_coordinator.native_api_enabled is False
-            assert ent_reg.async_get(stale_schedule.entity_id) is None
-            assert ent_reg.async_get(stale_legacy_timer.entity_id) is None
+            assert entity_registry.async_get(stale_schedule.entity_id) is None
+            assert entity_registry.async_get(stale_legacy_timer.entity_id) is None
 
 
 class TestUpdateCoordinator:
@@ -1059,6 +1094,7 @@ class TestUpdateCoordinator:
         hass: HomeAssistant,
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
         coordinator: UpdateCoordinator = init_integration.runtime_data
         assert coordinator.data[DEVICE_ID_PRIMARY].temperature == 42.0
@@ -1072,7 +1108,8 @@ class TestUpdateCoordinator:
             Energy=10.8,
         )
 
-        async_fire_time_changed(hass, dt_util.utcnow() + UPDATE_INTERVAL)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         poll_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_main_screen_data"])
@@ -1087,6 +1124,7 @@ class TestUpdateCoordinator:
         hass: HomeAssistant,
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
         coordinator: UpdateCoordinator = init_integration.runtime_data
         water_heater_entity_id = "water_heater.master_boiler"
@@ -1100,8 +1138,8 @@ class TestUpdateCoordinator:
             API_ENDPOINTS["get_main_screen_data"],
             TimeoutError("cloud timeout"),
         )
-        now = dt_util.utcnow()
-        async_fire_time_changed(hass, now + UPDATE_INTERVAL)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is False
@@ -1114,7 +1152,8 @@ class TestUpdateCoordinator:
         fake_dolphin_cloud.set_device_state(
             DEVICE_ID_PRIMARY, Power="ON", Temperature=51, targetTemperature=62
         )
-        async_fire_time_changed(hass, now + UPDATE_INTERVAL * 2)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is True
@@ -1149,6 +1188,7 @@ class TestUpdateCoordinator:
         self,
         hass: HomeAssistant,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         entry = MockConfigEntry(
@@ -1186,12 +1226,12 @@ class TestUpdateCoordinator:
         assert set(coordinator.data[DEVICE_ID_PRIMARY].timers.keys()) == {"101", "102"}
 
         # Subsequent successful poll replaces timers with the updated server list.
-        now = dt_util.utcnow()
         fake_dolphin_cloud.set_error(
             ENDPOINT_GET_TIMERS,
             (200, json.dumps([_sample_timer_dict("102", is_active="0")])),
         )
-        async_fire_time_changed(hass, now + UPDATE_INTERVAL)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is True
@@ -1206,7 +1246,8 @@ class TestUpdateCoordinator:
         )
 
         with caplog.at_level(logging.WARNING):
-            async_fire_time_changed(hass, now + UPDATE_INTERVAL * 2)
+            freezer.tick(UPDATE_INTERVAL)
+            async_fire_time_changed(hass)
             await hass.async_block_till_done()
 
         assert coordinator.last_update_success is True
@@ -1535,6 +1576,7 @@ class TestUpdateCoordinator:
     async def test_get_settings_failure_on_startup_skips_timers_keeps_fixed_entities(
         self,
         hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
         fake_dolphin_cloud: FakeDolphinCloud,
     ) -> None:
         """Startup get_settings failure skips timers and keeps fixed entities."""
@@ -1548,8 +1590,7 @@ class TestUpdateCoordinator:
         )
         entry.add_to_hass(hass)
 
-        ent_reg = er.async_get(hass)
-        existing_fixed = ent_reg.async_get_or_create(
+        existing_fixed = entity_registry.async_get_or_create(
             Platform.SWITCH,
             DOMAIN,
             f"{Platform.SWITCH}.{DEVICE_ID_PRIMARY.lower()}_fixed_schedule_201",
@@ -1568,7 +1609,7 @@ class TestUpdateCoordinator:
         assert DEVICE_ID_PRIMARY not in coordinator.settings_synced
         assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
         assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)) == 0
-        assert ent_reg.async_get(existing_fixed.entity_id) is not None
+        assert entity_registry.async_get(existing_fixed.entity_id) is not None
 
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -1660,6 +1701,7 @@ class TestUpdateCoordinator:
         hass: HomeAssistant,
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
         coordinator: UpdateCoordinator = init_integration.runtime_data
         assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
@@ -1668,8 +1710,8 @@ class TestUpdateCoordinator:
 
         # Simulate API key expiration on cloud; next poll fails and clears user.
         fake_dolphin_cloud.api_key = "rotated-api-key"
-        now = dt_util.utcnow()
-        async_fire_time_changed(hass, now + UPDATE_INTERVAL)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is False
@@ -1681,7 +1723,8 @@ class TestUpdateCoordinator:
             Power="ON",
             Temperature=55,
         )
-        async_fire_time_changed(hass, now + UPDATE_INTERVAL * 2)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is True
@@ -1696,6 +1739,7 @@ class TestUpdateCoordinator:
         hass: HomeAssistant,
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
         coordinator: UpdateCoordinator = init_integration.runtime_data
         assert coordinator.get_device_name(DEVICE_ID_PRIMARY) == DEVICE_NICKNAME_PRIMARY
@@ -1704,7 +1748,8 @@ class TestUpdateCoordinator:
             API_ENDPOINTS["get_main_screen_data"],
             TimeoutError("cloud unreachable"),
         )
-        async_fire_time_changed(hass, dt_util.utcnow() + UPDATE_INTERVAL)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is False
@@ -1716,6 +1761,7 @@ class TestUpdateCoordinator:
         hass: HomeAssistant,
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
         coordinator: UpdateCoordinator = init_integration.runtime_data
 
@@ -1727,8 +1773,8 @@ class TestUpdateCoordinator:
         )
 
         # First expired poll triggers DolphinError -> coordinator clears user.
-        now = dt_util.utcnow()
-        async_fire_time_changed(hass, now + UPDATE_INTERVAL)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
         assert coordinator.last_update_success is False
         assert coordinator.user is None
@@ -1737,7 +1783,8 @@ class TestUpdateCoordinator:
         with pytest.raises(ConfigEntryAuthFailed):
             await coordinator._async_update_data()
 
-        async_fire_time_changed(hass, now + UPDATE_INTERVAL * 2)
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is False
@@ -1752,6 +1799,7 @@ class TestUpdateCoordinator:
     async def test_coordinator_native_relogin_refused_stops_polling_and_starts_reauth(
         self,
         hass: HomeAssistant,
+        freezer: FrozenDateTimeFactory,
         failing_endpoint: str,
     ) -> None:
         second_device = "DOLPHIN_002"
@@ -1813,7 +1861,8 @@ class TestUpdateCoordinator:
 
             # Trigger scheduled refresh through HA coordinator -> initiates reauth
             # without making another login POST.
-            async_fire_time_changed(hass, dt_util.utcnow() + UPDATE_INTERVAL)
+            freezer.tick(UPDATE_INTERVAL)
+            async_fire_time_changed(hass)
             await hass.async_block_till_done()
 
             assert coordinator.last_update_success is False
@@ -1858,63 +1907,53 @@ class TestUpdateCoordinator:
         hass: HomeAssistant,
         init_integration: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
-        t0 = dt_util.utcnow()
-        current_now = [t0]
+        notifications = _track_persistent_notifications(hass)
         notification_id = f"{DOMAIN}_{init_integration.entry_id}_offline"
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["get_main_screen_data"],
             TimeoutError("cloud unreachable"),
         )
 
-        with patch(
-            "custom_components.dolphin_boiler.outage.dt_util.utcnow",
-            side_effect=lambda: current_now[0],
-        ):
-            # Initial failure at t0: no notification yet.
-            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL)
-            await hass.async_block_till_done()
-            assert notification_id not in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        # Initial failure: sets _down_since, no notification yet.
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert notification_id not in notifications
 
-            # Still before 2-minute threshold: no notification.
-            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER - timedelta(seconds=1)
-            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL * 2)
-            await hass.async_block_till_done()
-            assert notification_id not in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        # Still before 2-minute threshold: no notification.
+        freezer.tick(OFFLINE_NOTIFY_AFTER - UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert notification_id not in notifications
 
-            # At >= 2 minutes: persistent notification is created.
-            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER
-            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL * 3)
-            await hass.async_block_till_done()
-            notifications = hass.data.get(persistent_notification.DOMAIN, {})
-            assert notification_id in notifications
-            assert notifications[notification_id]["title"] == "Dolphin unavailable"
-            assert (
-                "Unable to reach Dolphin cloud since"
-                in notifications[notification_id]["message"]
-            )
+        # At >= 2 minutes: persistent notification is created.
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert notification_id in notifications
+        assert notifications[notification_id]["title"] == "Dolphin unavailable"
+        assert (
+            "Unable to reach Dolphin cloud since"
+            in notifications[notification_id]["message"]
+        )
 
-            # Cloud recovers: notification is dismissed.
-            fake_dolphin_cloud.clear_error(API_ENDPOINTS["get_main_screen_data"])
-            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER + UPDATE_INTERVAL
-            async_fire_time_changed(hass, t0 + UPDATE_INTERVAL * 4)
-            await hass.async_block_till_done()
-            assert notification_id not in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        # Cloud recovers: notification is dismissed.
+        fake_dolphin_cloud.clear_error(API_ENDPOINTS["get_main_screen_data"])
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert notification_id not in notifications
 
     async def test_outage_tracker_persists_across_setup_retries_and_clears_on_remove(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
-        t0 = dt_util.utcnow()
-        current_now = [t0]
+        notifications = _track_persistent_notifications(hass)
         notification_id = f"{DOMAIN}_{mock_config_entry.entry_id}_offline"
         mock_config_entry.add_to_hass(hass)
         fake_dolphin_cloud.set_error(
@@ -1922,45 +1961,35 @@ class TestUpdateCoordinator:
             TimeoutError("offline during startup"),
         )
 
-        with patch(
-            "custom_components.dolphin_boiler.outage.dt_util.utcnow",
-            side_effect=lambda: current_now[0],
-        ):
-            # First setup attempt at t0 -> SETUP_RETRY, no notification yet.
-            assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
-            await hass.async_block_till_done()
-            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-            assert notification_id not in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        # First setup attempt -> SETUP_RETRY, no notification yet.
+        assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+        assert notification_id not in notifications
 
-            # Subsequent setup retry at t0 + 2 minutes -> notification created.
-            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER
-            assert not await hass.config_entries.async_reload(
-                mock_config_entry.entry_id
-            )
-            await hass.async_block_till_done()
-            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-            assert notification_id in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        # Subsequent setup retry after 2 minutes -> notification created.
+        freezer.tick(OFFLINE_NOTIFY_AFTER)
+        assert not await hass.config_entries.async_reload(
+            mock_config_entry.entry_id
+        )
+        await hass.async_block_till_done()
+        assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+        assert notification_id in notifications
 
         # Removing the config entry dismisses the active outage notification.
         await hass.config_entries.async_remove(mock_config_entry.entry_id)
         await hass.async_block_till_done()
-        assert notification_id not in hass.data.get(
-            persistent_notification.DOMAIN, {}
-        )
+        assert notification_id not in notifications
 
     async def test_outage_tracker_notifies_on_persistent_is_energy_meter_setup_failures(
         self,
         hass: HomeAssistant,
         mock_config_entry: MockConfigEntry,
         fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
     ) -> None:
         """Persistent isEnergyMeter setup failures preserve _down_since on retries."""
-        t0 = dt_util.utcnow()
-        current_now = [t0]
+        notifications = _track_persistent_notifications(hass)
         notification_id = f"{DOMAIN}_{mock_config_entry.entry_id}_offline"
         mock_config_entry.add_to_hass(hass)
         fake_dolphin_cloud.set_error(
@@ -1968,37 +1997,27 @@ class TestUpdateCoordinator:
             (503, "Service Unavailable"),
         )
 
-        with patch(
-            "custom_components.dolphin_boiler.outage.dt_util.utcnow",
-            side_effect=lambda: current_now[0],
-        ):
-            assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
-            await hass.async_block_till_done()
-            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-            assert notification_id not in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        assert not await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+        assert notification_id not in notifications
 
-            # Retry after 2 min: first_refresh succeeds, isEnergyMeter still fails.
-            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER
-            assert not await hass.config_entries.async_reload(
-                mock_config_entry.entry_id
-            )
-            await hass.async_block_till_done()
-            assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
-            assert notification_id in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        # Retry after 2 min: first_refresh succeeds, isEnergyMeter still fails.
+        freezer.tick(OFFLINE_NOTIFY_AFTER)
+        assert not await hass.config_entries.async_reload(
+            mock_config_entry.entry_id
+        )
+        await hass.async_block_till_done()
+        assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
+        assert notification_id in notifications
 
-            # Recover and reload -> setup succeeds and notification is dismissed.
-            fake_dolphin_cloud.clear_error(API_ENDPOINTS["is_energy_meter"])
-            current_now[0] = t0 + OFFLINE_NOTIFY_AFTER + UPDATE_INTERVAL
-            assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
-            await hass.async_block_till_done()
-            assert mock_config_entry.state is ConfigEntryState.LOADED
-            assert notification_id not in hass.data.get(
-                persistent_notification.DOMAIN, {}
-            )
+        # Recover and reload -> setup succeeds and notification is dismissed.
+        fake_dolphin_cloud.clear_error(API_ENDPOINTS["is_energy_meter"])
+        freezer.tick(UPDATE_INTERVAL)
+        assert await hass.config_entries.async_reload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert mock_config_entry.state is ConfigEntryState.LOADED
+        assert notification_id not in notifications
 
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()

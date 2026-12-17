@@ -1,0 +1,986 @@
+# serializer version: 1
+# name: test_switch_native_timers_snapshot[switch.master_boiler_07_30_2_2shw_sun_tue_45deg_morning-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_07_30_2_2shw_sun_tue_45deg_morning',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '07:30 2.2shw Sun, Tue · 45° · Morning',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:timer-outline',
+    'original_name': '07:30 2.2shw Sun, Tue · 45° · Morning',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_schedule_101',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_07_30_2_2shw_sun_tue_45deg_morning-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      'days': list([
+        'Sun',
+        'Tue',
+      ]),
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 07:30 2.2shw Sun, Tue · 45° · Morning',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:timer-outline',
+      'is_once': False,
+      'label': 'Morning',
+      'quantity': 45,
+      'schedule_id': '101',
+      'time': '07:30:00',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_07_30_2_2shw_sun_tue_45deg_morning',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'on',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_19_45_4_7shw_once_60deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_19_45_4_7shw_once_60deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '19:45 4.7shw Once · 60°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:timer-outline',
+    'original_name': '19:45 4.7shw Once · 60°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_schedule_102',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_19_45_4_7shw_once_60deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      'days': list([
+      ]),
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 19:45 4.7shw Once · 60°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:timer-outline',
+      'is_once': True,
+      'label': '',
+      'quantity': 60,
+      'schedule_id': '102',
+      'time': '19:45:00',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_19_45_4_7shw_once_60deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_1_shower_38deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_1_shower_38deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '1 Shower · 38°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '1 Shower · 38°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop1',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_1_shower_38deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 1 Shower · 38°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_1_shower_38deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_2_showers_44deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_2_showers_44deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '2 Showers · 44°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '2 Showers · 44°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop2',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_2_showers_44deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 2 Showers · 44°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_2_showers_44deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_3_showers_50deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_3_showers_50deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '3 Showers · 50°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '3 Showers · 50°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop3',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_3_showers_50deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 3 Showers · 50°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_3_showers_50deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_4_showers_56deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_4_showers_56deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '4 Showers · 56°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '4 Showers · 56°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop4',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_4_showers_56deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 4 Showers · 56°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_4_showers_56deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_5_showers_62deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_5_showers_62deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '5 Showers · 62°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '5 Showers · 62°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop5',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_5_showers_62deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 5 Showers · 62°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_5_showers_62deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_6_showers_68deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_6_showers_68deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '6 Showers · 68°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '6 Showers · 68°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop6',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_6_showers_68deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 6 Showers · 68°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_6_showers_68deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_fixed_temperature-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': <EntityCategory.CONFIG: 'config'>,
+    'entity_id': 'switch.master_boiler_fixed_temperature',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': 'Fixed temperature',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:home-thermometer-outline',
+    'original_name': 'Fixed temperature',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': 'fixed_temperature',
+    'unique_id': 'switch.dolphin_001_fixed_temperature',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_fixed_temperature-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler Fixed temperature',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:home-thermometer-outline',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_fixed_temperature',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_fixed_temperature_schedule_mode-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': <EntityCategory.CONFIG: 'config'>,
+    'entity_id': 'switch.master_boiler_fixed_temperature_schedule_mode',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': 'Fixed temperature schedule mode',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:calendar-clock',
+    'original_name': 'Fixed temperature schedule mode',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': 'fixed_temperature_schedule_mode',
+    'unique_id': 'switch.dolphin_001_fixed_temperature_schedule_mode',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_fixed_temperature_schedule_mode-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler Fixed temperature schedule mode',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:calendar-clock',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_fixed_temperature_schedule_mode',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_sabbath_mode-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': <EntityCategory.CONFIG: 'config'>,
+    'entity_id': 'switch.master_boiler_sabbath_mode',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': 'Sabbath mode',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:star-david',
+    'original_name': 'Sabbath mode',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': 'sabbath_mode',
+    'unique_id': 'switch.dolphin_001_sabbath_mode',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_native_timers_snapshot[switch.master_boiler_sabbath_mode-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler Sabbath mode',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:star-david',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_sabbath_mode',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_1_shower_38deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_1_shower_38deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '1 Shower · 38°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '1 Shower · 38°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop1',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_1_shower_38deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 1 Shower · 38°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_1_shower_38deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_2_showers_44deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_2_showers_44deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '2 Showers · 44°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '2 Showers · 44°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop2',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_2_showers_44deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 2 Showers · 44°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_2_showers_44deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_3_showers_50deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_3_showers_50deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '3 Showers · 50°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '3 Showers · 50°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop3',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_3_showers_50deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 3 Showers · 50°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_3_showers_50deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_4_showers_56deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_4_showers_56deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '4 Showers · 56°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '4 Showers · 56°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop4',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_4_showers_56deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 4 Showers · 56°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_4_showers_56deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_5_showers_62deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_5_showers_62deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '5 Showers · 62°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '5 Showers · 62°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop5',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_5_showers_62deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 5 Showers · 62°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_5_showers_62deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_6_showers_68deg-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': None,
+    'entity_id': 'switch.master_boiler_6_showers_68deg',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': '6 Showers · 68°',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:shower',
+    'original_name': '6 Showers · 68°',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': None,
+    'unique_id': 'switch.dolphin_001_drop6',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_6_showers_68deg-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler 6 Showers · 68°',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:shower',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_6_showers_68deg',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_fixed_temperature-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': <EntityCategory.CONFIG: 'config'>,
+    'entity_id': 'switch.master_boiler_fixed_temperature',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': 'Fixed temperature',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:home-thermometer-outline',
+    'original_name': 'Fixed temperature',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': 'fixed_temperature',
+    'unique_id': 'switch.dolphin_001_fixed_temperature',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_fixed_temperature-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler Fixed temperature',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:home-thermometer-outline',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_fixed_temperature',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_sabbath_mode-entry]
+  EntityRegistryEntrySnapshot({
+    'aliases': list([
+      None,
+    ]),
+    'area_id': None,
+    'capabilities': None,
+    'config_entry_id': <ANY>,
+    'config_subentry_id': <ANY>,
+    'device_class': None,
+    'device_id': <ANY>,
+    'disabled_by': None,
+    'domain': 'switch',
+    'entity_category': <EntityCategory.CONFIG: 'config'>,
+    'entity_id': 'switch.master_boiler_sabbath_mode',
+    'has_entity_name': True,
+    'hidden_by': None,
+    'icon': None,
+    'id': <ANY>,
+    'labels': set({
+    }),
+    'name': None,
+    'object_id_base': 'Sabbath mode',
+    'options': dict({
+    }),
+    'original_device_class': None,
+    'original_icon': 'mdi:star-david',
+    'original_name': 'Sabbath mode',
+    'platform': 'dolphin_boiler',
+    'previous_unique_id': None,
+    'suggested_object_id': None,
+    'supported_features': 0,
+    'translation_key': 'sabbath_mode',
+    'unique_id': 'switch.dolphin_001_sabbath_mode',
+    'unit_of_measurement': None,
+  })
+# ---
+# name: test_switch_snapshot[switch.master_boiler_sabbath_mode-state]
+  StateSnapshot({
+    'attributes': ReadOnlyDict({
+      <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Master Boiler Sabbath mode',
+      <EntityStateAttribute.ICON: 'icon'>: 'mdi:star-david',
+    }),
+    'context': <ANY>,
+    'entity_id': 'switch.master_boiler_sabbath_mode',
+    'last_changed': <ANY>,
+    'last_reported': <ANY>,
+    'last_updated': <ANY>,
+    'state': 'off',
+  })
+# ---

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -29,6 +29,7 @@ from .timer_switch import (
 )
 
 PARALLEL_UPDATES = 1
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -99,7 +100,6 @@ class DropSwitch(BaseDolphinSwitch):
         device: str,
     ) -> None:
         self._id = index
-        self._is_on = False
         super().__init__(
             coordinator,
             device,
@@ -144,66 +144,56 @@ class DropSwitch(BaseDolphinSwitch):
 
     @property
     def is_on(self) -> bool:
-        """Return true if the switch is on."""
+        """Return true if this drop preset was manually turned on and is active."""
         device = self._get_device()
-        if device is None:
+        if device is None or not device.power:
             return False
-        if not device.power:
-            self._is_on = False
-            return False
-        drop_temp = self._drop_temperature
-        if device.targetTemperature is not None and drop_temp is not None:
-            return device.targetTemperature == drop_temp
-        return self._is_on
-
-    def _validate_turn_on(
-        self,
-        device: Device,
-        drop_temperature: float,
-    ) -> None:
-        """Validate that the boiler can start heating to the requested drop."""
-        if device.power:
-            target = device.targetTemperature
-            if target is not None:
-                raise ServiceValidationError(
-                    f"The boiler is already heating to {target}°C; turn it off first"
-                )
-            raise ServiceValidationError(
-                "The boiler is already heating; turn it off first"
-            )
-        if device.temperature is not None and device.temperature > drop_temperature:
-            raise ServiceValidationError(
-                f"The water is already {device.temperature}°C, "
-                f"hotter than {drop_temperature}°C"
-            )
+        return self.coordinator.get_active_drop(self._device) == self._id
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn on the drop switch."""
+        """Turn on the drop switch preset."""
+        if self.is_on:
+            return
         device = self._get_device()
         drop_temperature = self._drop_temperature
         if device is None or drop_temperature is None:
             return
-        self._validate_turn_on(device, drop_temperature)
+        if device.temperature is not None and device.temperature >= drop_temperature:
+            _LOGGER.debug(
+                "Skipping drop switch %s for %s: "
+                "current temperature %s°C >= target %s°C",
+                self._id,
+                self._device,
+                device.temperature,
+                drop_temperature,
+            )
+            self.async_write_ha_state()
+            return
         user = await self.coordinator.async_ensure_user()
         await self.coordinator.dolphin.turnOnManually(
             user,
             drop_temperature,
             self._device,
         )
-        self._is_on = True
+        if (current_device := self._get_device()) is not None:
+            current_device.power = True
+            current_device.targetTemperature = drop_temperature
+        self.coordinator.set_active_drop(self._device, self._id, drop_temperature)
         await self.coordinator.async_request_refresh()
-        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn off the drop switch."""
+        """Turn off the boiler if this drop switch preset is currently active."""
+        if not self.is_on:
+            return
         user = await self.coordinator.async_ensure_user()
         await self.coordinator.dolphin.turnOffManually(
             user,
             self._device,
         )
-        self._is_on = False
+        if (device := self._get_device()) is not None:
+            device.power = False
+        self.coordinator.clear_active_drop(self._device)
         await self.coordinator.async_request_refresh()
-        self.async_write_ha_state()
 
 
 class ShabbatSwitch(BaseDolphinSwitch):

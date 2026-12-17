@@ -59,6 +59,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         self.timers_synced: set[str] = set()
         self.settings_synced: set[str] = set()
         self._shower_tables: dict[str, ShowerPortionTable] = {}
+        self._active_drops: dict[str, tuple[int, float]] = {}
         self._device_nicknames: dict[str, str] = {}
         self._outage_tracker = get_outage_tracker(hass)
         if user is not None:
@@ -147,6 +148,44 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 self._shower_tables.pop(device_name, None)
             else:
                 self._shower_tables[device_name] = table
+
+    def get_active_drop(self, device: str) -> int | None:
+        """Return the active drop index for a device, if one is set."""
+        active = self._active_drops.get(device)
+        return active[0] if active is not None else None
+
+    def set_active_drop(
+        self,
+        device: str,
+        drop_index: int,
+        target_temperature: float,
+    ) -> None:
+        """Record the active drop index and target temperature for a device."""
+        self._active_drops[device] = (drop_index, target_temperature)
+        self.async_update_listeners()
+
+    def clear_active_drop(self, device: str) -> None:
+        """Clear the active drop state for a device and notify listeners if changed."""
+        if self._active_drops.pop(device, None) is not None:
+            self.async_update_listeners()
+
+    def _sync_active_drops(self, devices: dict[str, Device]) -> None:
+        """Clear stale or overridden active drop selections after polling."""
+        for stale_device in set(self._active_drops) - set(devices):
+            self._active_drops.pop(stale_device, None)
+
+        for device_name, (_drop_index, drop_temp) in list(self._active_drops.items()):
+            device = devices[device_name]
+            if (
+                not device.power
+                or device.shabbat
+                or device.fixedTemperature
+                or (
+                    device.targetTemperature is not None
+                    and device.targetTemperature != drop_temp
+                )
+            ):
+                self._active_drops.pop(device_name, None)
 
     async def _async_update_device_settings(
         self,
@@ -261,6 +300,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         if self.data is not None:
             self._outage_tracker.mark_up(self.config_entry.entry_id)
         self._sync_shower_portion_tables(devices)
+        self._sync_active_drops(devices)
 
         if self.native_api is not None:
             for device_name, device in devices.items():

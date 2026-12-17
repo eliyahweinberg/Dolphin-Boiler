@@ -5,7 +5,15 @@ from __future__ import annotations
 import contextlib
 import json
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Coroutine,
+    Generator,
+    Iterable,
+    Iterator,
+)
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -14,8 +22,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.syrupy import HomeAssistantSnapshotExtension
+from syrupy.assertion import SnapshotAssertion
 
 from custom_components.dolphin_boiler.API.models import Device, User
 from custom_components.dolphin_boiler.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
@@ -372,6 +385,52 @@ def mock_config_entry() -> MockConfigEntry:
 
 
 @pytest.fixture
+def mock_setup_entry() -> Generator[AsyncMock]:
+    """Override async_setup_entry."""
+    with patch(
+        "custom_components.dolphin_boiler.async_setup_entry",
+        return_value=True,
+    ) as mock_setup:
+        yield mock_setup
+
+
+@contextlib.asynccontextmanager
+async def setup_platform_integration(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    platforms: list[Platform],
+) -> AsyncGenerator[MockConfigEntry]:
+    """Set up Dolphin with only the specified platforms loaded and unload cleanly."""
+    with patch("custom_components.dolphin_boiler.PLATFORMS", platforms):
+        config_entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+        try:
+            yield config_entry
+        finally:
+            if config_entry.state is ConfigEntryState.LOADED:
+                await hass.config_entries.async_unload(config_entry.entry_id)
+                await hass.async_block_till_done()
+
+
+def make_add_entities_collector() -> (
+    tuple[list[Entity], AddConfigEntryEntitiesCallback]
+):
+    """Return a collected-entities list and a typed AddConfigEntryEntitiesCallback."""
+    added: list[Entity] = []
+
+    def _add_entities(
+        new_entities: Iterable[Entity],
+        update_before_add: bool = False,
+        *,
+        config_subentry_id: str | None = None,
+    ) -> None:
+        added.extend(new_entities)
+
+    return added, _add_entities
+
+
+@pytest.fixture
 async def init_integration(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
@@ -433,3 +492,9 @@ def mock_dolphin() -> Iterator[MagicMock]:
             ),
     ):
         yield client
+
+
+@pytest.fixture
+def snapshot(snapshot: SnapshotAssertion) -> SnapshotAssertion:
+    """Return snapshot assertion fixture with the Home Assistant extension."""
+    return snapshot.use_extension(HomeAssistantSnapshotExtension)

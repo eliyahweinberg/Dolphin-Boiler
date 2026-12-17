@@ -23,13 +23,18 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_UNAVAILABLE,
+    Platform,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    snapshot_platform,
+)
+from syrupy.assertion import SnapshotAssertion
 
 from custom_components.dolphin_boiler.API.dolphin import DolphinConnectionError
 from custom_components.dolphin_boiler.const import (
@@ -41,7 +46,7 @@ from custom_components.dolphin_boiler.const import (
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
 from custom_components.dolphin_boiler.water_heater import DolphinWaterHeater
-from tests.conftest import FakeDolphinCloud
+from tests.conftest import FakeDolphinCloud, setup_platform_integration
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
     DEFAULT_ESTIMATED_TARGET_TIME,
@@ -52,22 +57,37 @@ from tests.fixtures.api_responses import (
 ENTITY_ID = "water_heater.master_boiler"
 
 
+async def test_water_heater_snapshot(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Snapshot all water_heater entities and states."""
+    async with setup_platform_integration(
+        hass, mock_config_entry, [Platform.WATER_HEATER]
+    ):
+        await snapshot_platform(
+            hass, entity_registry, snapshot, mock_config_entry.entry_id
+        )
+
+
 async def test_water_heater_entity_registration_and_attributes(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
     init_integration: MockConfigEntry,
 ) -> None:
     """Water heater entity registers with deterministic unique_id and DeviceInfo."""
-    ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
-
-    entry = ent_reg.async_get(ENTITY_ID)
+    entry = entity_registry.async_get(ENTITY_ID)
     assert entry is not None
     assert entry.unique_id == f"water_heater.{DEVICE_ID_PRIMARY.lower()}"
     assert entry.domain == WATER_HEATER_DOMAIN
 
     assert entry.device_id is not None
-    device = dev_reg.async_get(entry.device_id)
-    assert device is not None
+    device = device_registry.async_get(entry.device_id)
+    assert isinstance(device, dr.DeviceEntry)
     assert device.name == DEVICE_NICKNAME_PRIMARY
     assert device.manufacturer == "Dolphin"
     assert (DOMAIN, DEVICE_ID_PRIMARY) in device.identifiers

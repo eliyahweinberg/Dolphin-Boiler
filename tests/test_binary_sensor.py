@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from homeassistant.components.binary_sensor.const import (
     DOMAIN as BINARY_SENSOR_DOMAIN,
 )
 from homeassistant.components.binary_sensor.const import (
     BinarySensorDeviceClass,
 )
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, EntityCategory
+from homeassistant.const import (
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    EntityCategory,
+    Platform,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    snapshot_platform,
+)
+from syrupy.assertion import SnapshotAssertion
 
 from custom_components.dolphin_boiler.binary_sensor import async_setup_entry
 from custom_components.dolphin_boiler.const import (
@@ -23,7 +31,11 @@ from custom_components.dolphin_boiler.const import (
     MANUFACTURER,
 )
 from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
-from tests.conftest import FakeDolphinCloud
+from tests.conftest import (
+    FakeDolphinCloud,
+    make_add_entities_collector,
+    setup_platform_integration,
+)
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
     DEVICE_ID_PRIMARY,
@@ -36,23 +48,38 @@ UNIQUE_ID = (
 )
 
 
+async def test_binary_sensor_snapshot(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Snapshot all binary_sensor entities and states."""
+    async with setup_platform_integration(
+        hass, mock_config_entry, [Platform.BINARY_SENSOR]
+    ):
+        await snapshot_platform(
+            hass, entity_registry, snapshot, mock_config_entry.entry_id
+        )
+
+
 async def test_connectivity_binary_sensor_registration(
     hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
     init_integration: MockConfigEntry,
 ) -> None:
     """CloudConnectivity registers with expected metadata, DeviceInfo, and state."""
-    ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
-
-    entry = ent_reg.async_get(ENTITY_ID)
+    entry = entity_registry.async_get(ENTITY_ID)
     assert entry is not None
     assert entry.domain == BINARY_SENSOR_DOMAIN
     assert entry.unique_id == UNIQUE_ID
     assert entry.entity_category is EntityCategory.DIAGNOSTIC
 
     assert entry.device_id is not None
-    device = dev_reg.async_get(entry.device_id)
-    assert device is not None
+    device = device_registry.async_get(entry.device_id)
+    assert isinstance(device, dr.DeviceEntry)
     assert device.name == DEVICE_NICKNAME_PRIMARY
     assert device.manufacturer == MANUFACTURER
     assert (DOMAIN, DEVICE_ID_PRIMARY) in device.identifiers
@@ -106,6 +133,6 @@ async def test_connectivity_binary_sensor_empty_data_guard(
     """async_setup_entry adds no entities when coordinator.data is empty."""
     coordinator: UpdateCoordinator = init_integration.runtime_data
     coordinator.data = {}
-    added: list[Any] = []
-    await async_setup_entry(hass, init_integration, added.extend)
+    added, add_entities = make_add_entities_collector()
+    await async_setup_entry(hass, init_integration, add_entities)
     assert added == []
