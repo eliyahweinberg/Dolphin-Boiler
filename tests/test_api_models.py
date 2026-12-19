@@ -80,6 +80,12 @@ class TestToFloat:
             "   ",
             "N/A",
             "err",
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            "nan",
+            "inf",
+            "-inf",
             [],
             {},
             object(),
@@ -668,6 +674,7 @@ class TestDevice:
 
     def test_defaults_when_initialized_without_data(self) -> None:
         device = Device()
+        assert device.online is True
         assert device.power is False
         assert device.energy == 0
         assert device.temperature is None
@@ -831,7 +838,7 @@ class TestDevice:
         assert device.energy == 0
         assert device.targetTemperature == 20
 
-    def test_explicit_none_boolean_flags_do_not_overwrite_existing_values(
+    def test_explicit_none_boolean_flags_behavior(
         self,
     ) -> None:
         device = Device(
@@ -851,9 +858,71 @@ class TestDevice:
         )
 
         assert device.power is True
-        assert device.shabbat is True
+        assert device.shabbat is False
         assert device.fixedTemperature is True
         assert device.energy == 0
+
+    def test_omitted_transient_fields_clear_on_non_empty_update(self) -> None:
+        device = Device(
+            {
+                "Power": "ON",
+                "Energy": 12.5,
+                "Temperature": 47,
+                "targetTemperature": 60,
+                "Shabbat": "ON",
+                "estimatedTargetTime": DEFAULT_ESTIMATED_TARGET_TIME,
+            }
+        )
+        assert device.shabbat is True
+        assert device.energy == 12.5
+        assert device.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
+
+        device.update_from_dict({"Power": "ON", "Temperature": 48})
+
+        assert device.power is True
+        assert device.temperature == 48.0
+        assert device.shabbat is False
+        assert device.energy == 0
+        assert device.estimatedTargetTime is None
+
+    @pytest.mark.parametrize(
+        "bad_num", [float("nan"), float("inf"), float("-inf"), "nan", "inf"]
+    )
+    def test_non_finite_numeric_fields_rejected(self, bad_num: Any) -> None:
+        device = Device(
+            {
+                "Energy": bad_num,
+                "Temperature": bad_num,
+                "targetTemperature": bad_num,
+            }
+        )
+        assert device.energy == 0
+        assert device.temperature is None
+        assert device.targetTemperature == 20
+
+    def test_shower_temperature_helper(self) -> None:
+        device = Device()
+        assert device.shower_temperature(1) is None
+
+        device.showerTemperature = [
+            {"temp": 40},
+            {"temp": "46.0"},
+            {"temp": 52.5},
+            "not-a-dict",  # type: ignore[list-item]
+            {"temp": float("nan")},
+            {"other": 60},
+        ]
+        assert device.shower_temperature(0) is None
+        assert device.shower_temperature(-1) is None
+        assert device.shower_temperature(1) == 40
+        assert type(device.shower_temperature(1)) is int
+        assert device.shower_temperature(2) == 46
+        assert type(device.shower_temperature(2)) is int
+        assert device.shower_temperature(3) == 52.5
+        assert device.shower_temperature(4) is None
+        assert device.shower_temperature(5) is None
+        assert device.shower_temperature(6) is None
+        assert device.shower_temperature(7) is None
 
     def test_estimated_target_time_valid_and_whitespace_stripped(self) -> None:
         device = Device({"Power": "ON", "estimatedTargetTime": "  15:45 \n"})
@@ -871,15 +940,15 @@ class TestDevice:
         device.update_from_dict({"estimatedTargetTime": raw_value})
         assert device.estimatedTargetTime is None
 
-    def test_estimated_target_time_preserved_on_partial_update_while_power_on(
+    def test_estimated_target_time_cleared_when_key_absent_even_while_power_on(
         self,
     ) -> None:
         device = Device(
             {"Power": "ON", "estimatedTargetTime": DEFAULT_ESTIMATED_TARGET_TIME}
         )
-        device.update_from_dict({"Temperature": 50})
+        device.update_from_dict({"Power": "ON", "Temperature": 50})
         assert device.power is True
-        assert device.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
+        assert device.estimatedTargetTime is None
 
     def test_estimated_target_time_cleared_when_power_off_and_key_absent(
         self,

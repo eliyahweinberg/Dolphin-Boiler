@@ -27,7 +27,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import (
@@ -36,7 +36,6 @@ from pytest_homeassistant_custom_component.common import (
 )
 from syrupy.assertion import SnapshotAssertion
 
-from custom_components.dolphin_boiler.API.dolphin import DolphinConnectionError
 from custom_components.dolphin_boiler.const import (
     ATTR_ESTIMATED_TARGET_TIME,
     DOMAIN,
@@ -119,12 +118,12 @@ async def test_water_heater_entity_registration_and_attributes(
     )
 
 
-async def test_water_heater_heating_state_and_shabbat_unavailability(
+async def test_water_heater_heating_state_and_shabbat_stays_available(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """Water heater reflects heating state and becomes unavailable in Shabbat."""
+    """Water heater reflects heating state and stays available (blocked) in Shabbat."""
     coordinator: UpdateCoordinator = init_integration.runtime_data
 
     fake_dolphin_cloud.set_device_state(
@@ -163,7 +162,27 @@ async def test_water_heater_heating_state_and_shabbat_unavailability(
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
-    assert state.state == STATE_UNAVAILABLE
+    assert state.state != STATE_UNAVAILABLE
+    assert state.state == STATE_OFF
+
+    # Commands are rejected with translated ServiceValidationError in Sabbath mode.
+    fake_dolphin_cloud.clear_calls()
+    for service, data in (
+        (SERVICE_TURN_ON, {ATTR_ENTITY_ID: ENTITY_ID}),
+        (SERVICE_TURN_OFF, {ATTR_ENTITY_ID: ENTITY_ID}),
+        (
+            SERVICE_SET_TEMPERATURE,
+            {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 60},
+        ),
+    ):
+        with pytest.raises(ServiceValidationError) as exc_info:
+            await hass.services.async_call(
+                WATER_HEATER_DOMAIN, service, data, blocking=True
+            )
+        assert exc_info.value.translation_domain == DOMAIN
+        assert exc_info.value.translation_key == "sabbath_mode"
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"]) == []
 
 
 async def test_water_heater_turn_on_off_and_operation_mode(
@@ -274,6 +293,40 @@ async def test_water_heater_turn_off_disables_fixed_temperature(
     assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is False
 
 
+async def test_water_heater_turn_off_disables_fixed_temperature_even_when_power_off(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Turning water heater off disables fixedTemperature even if power is False."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    fake_dolphin_cloud.set_device_state(
+        DEVICE_ID_PRIMARY, Power="OFF", fixedTemperature="ON"
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    fake_dolphin_cloud.clear_calls()
+    await hass.services.async_call(
+        WATER_HEATER_DOMAIN,
+        SERVICE_SET_OPERATION_MODE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_OPERATION_MODE: STATE_OFF},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"]) == []
+    assert (
+        len(
+            fake_dolphin_cloud.get_calls(
+                API_ENDPOINTS["turn_off_fixed_temperature"]
+            )
+        )
+        == 1
+    )
+    assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is False
+
+
 async def test_water_heater_turn_off_keeps_fixed_temperature_on_api_failure(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
@@ -291,7 +344,7 @@ async def test_water_heater_turn_off_keeps_fixed_temperature_on_api_failure(
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_off_fixed_temperature"], (500, "err")
     )
-    with pytest.raises(DolphinConnectionError):
+    with pytest.raises(HomeAssistantError) as exc_info:
         await hass.services.async_call(
             WATER_HEATER_DOMAIN,
             SERVICE_SET_OPERATION_MODE,
@@ -300,6 +353,8 @@ async def test_water_heater_turn_off_keeps_fixed_temperature_on_api_failure(
         )
     await hass.async_block_till_done()
 
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "command_failed"
     assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"])) == 1
     assert (
         len(
@@ -323,13 +378,15 @@ async def test_water_heater_operation_mode_api_failures_do_not_mutate_state(
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_on_manually"], (500, "err")
     )
-    with pytest.raises(DolphinConnectionError):
+    with pytest.raises(HomeAssistantError) as exc_info:
         await hass.services.async_call(
             WATER_HEATER_DOMAIN,
             SERVICE_TURN_ON,
             {ATTR_ENTITY_ID: ENTITY_ID},
             blocking=True,
         )
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "command_failed"
     assert coordinator.data[DEVICE_ID_PRIMARY].power is False
 
     # Now set device ON and fail turnOffManually.
@@ -343,13 +400,15 @@ async def test_water_heater_operation_mode_api_failures_do_not_mutate_state(
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_off_manually"], (500, "err")
     )
-    with pytest.raises(DolphinConnectionError):
+    with pytest.raises(HomeAssistantError) as exc_info:
         await hass.services.async_call(
             WATER_HEATER_DOMAIN,
             SERVICE_TURN_OFF,
             {ATTR_ENTITY_ID: ENTITY_ID},
             blocking=True,
         )
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "command_failed"
     assert coordinator.data[DEVICE_ID_PRIMARY].power is True
     assert coordinator.data[DEVICE_ID_PRIMARY].fixedTemperature is True
     assert (
@@ -403,13 +462,15 @@ async def test_water_heater_set_temperature_branches(
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["turn_on_manually"], (500, "err")
     )
-    with pytest.raises(DolphinConnectionError):
+    with pytest.raises(HomeAssistantError) as exc_info:
         await hass.services.async_call(
             WATER_HEATER_DOMAIN,
             SERVICE_SET_TEMPERATURE,
             {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 70},
             blocking=True,
         )
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "command_failed"
     assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["set_fixed_temperature"]) == []
 
     # 4. Target < current (42) -> clamps targetTemperature to current without API call.
@@ -429,7 +490,7 @@ async def test_water_heater_set_temperature_raises_when_fixed_temp_fails(
     init_integration: MockConfigEntry,
     fake_dolphin_cloud: FakeDolphinCloud,
 ) -> None:
-    """Failed turnOnFixedTemperature raises DolphinConnectionError."""
+    """Failed turnOnFixedTemperature raises translated HomeAssistantError."""
     coordinator: UpdateCoordinator = init_integration.runtime_data
     fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, fixedTemperature="ON")
     await coordinator.async_refresh()
@@ -439,7 +500,7 @@ async def test_water_heater_set_temperature_raises_when_fixed_temp_fails(
     fake_dolphin_cloud.queue_response(
         API_ENDPOINTS["set_fixed_temperature"], (500, "err")
     )
-    with pytest.raises(DolphinConnectionError):
+    with pytest.raises(HomeAssistantError) as exc_info:
         await hass.services.async_call(
             WATER_HEATER_DOMAIN,
             SERVICE_SET_TEMPERATURE,
@@ -447,6 +508,8 @@ async def test_water_heater_set_temperature_raises_when_fixed_temp_fails(
             blocking=True,
         )
     await hass.async_block_till_done()
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "command_failed"
 
     assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])) == 1
     assert (
@@ -464,7 +527,7 @@ async def test_water_heater_missing_data_and_noop_guards(
     entity = DolphinWaterHeater(coordinator=coordinator, device=DEVICE_ID_PRIMARY)
     monkeypatch.setattr(entity, "async_write_ha_state", lambda: None)
     monkeypatch.setattr(
-        coordinator, "async_request_refresh", AsyncMock(return_value=None)
+        coordinator, "async_refresh", AsyncMock(return_value=None)
     )
 
     # Missing ATTR_TEMPERATURE -> no-op.

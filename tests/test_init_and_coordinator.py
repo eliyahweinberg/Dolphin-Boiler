@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -18,6 +19,7 @@ from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryError,
     ConfigEntryNotReady,
+    HomeAssistantError,
     ServiceValidationError,
 )
 from homeassistant.helpers import device_registry as dr
@@ -80,12 +82,14 @@ from tests.fixtures.api_responses import (
     AUTH_FAILED_BODY,
     DEVICE_ID_NO_NICKNAME,
     DEVICE_ID_PRIMARY,
+    DEVICE_ID_SECONDARY,
     DEVICE_NICKNAME_PRIMARY,
     HTML_ERROR_BODY,
     TEST_API_KEY,
     TEST_PASSWORD,
     TEST_USERNAME,
     make_main_screen_data,
+    make_multi_devices_payload,
 )
 
 
@@ -1708,16 +1712,8 @@ class TestUpdateCoordinator:
         assert coordinator.user is not None
         assert coordinator.user.api == TEST_API_KEY
 
-        # Simulate API key expiration on cloud; next poll fails and clears user.
+        # Simulate API key rotation; next poll re-authenticates seamlessly in place.
         fake_dolphin_cloud.api_key = "rotated-api-key"
-        freezer.tick(UPDATE_INTERVAL)
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
-
-        assert coordinator.last_update_success is False
-        assert coordinator.user is None
-
-        # Next poll re-authenticates automatically and picks up fresh device data.
         fake_dolphin_cloud.set_device_state(
             DEVICE_ID_PRIMARY,
             Power="ON",
@@ -1744,8 +1740,9 @@ class TestUpdateCoordinator:
         coordinator: UpdateCoordinator = init_integration.runtime_data
         assert coordinator.get_device_name(DEVICE_ID_PRIMARY) == DEVICE_NICKNAME_PRIMARY
 
+        coordinator.user = None
         fake_dolphin_cloud.set_error(
-            API_ENDPOINTS["get_main_screen_data"],
+            API_ENDPOINTS["get_api_key"],
             TimeoutError("cloud unreachable"),
         )
         freezer.tick(UPDATE_INTERVAL)
@@ -1772,16 +1769,10 @@ class TestUpdateCoordinator:
             (200, AUTH_FAILED_BODY),
         )
 
-        # First expired poll triggers DolphinError -> coordinator clears user.
-        freezer.tick(UPDATE_INTERVAL)
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
-        assert coordinator.last_update_success is False
-        assert coordinator.user is None
-
-        # Next poll attempts login -> DolphinAuthError -> ConfigEntryAuthFailed.
+        # Single poll hits auth error -> re-login -> DolphinLoginError -> reauth.
         with pytest.raises(ConfigEntryAuthFailed):
             await coordinator._async_update_data()
+        assert coordinator.user is None
 
         freezer.tick(UPDATE_INTERVAL)
         async_fire_time_changed(hass)
@@ -2021,3 +2012,475 @@ class TestUpdateCoordinator:
 
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
+
+    async def test_coordinator_concurrent_relogin_deduplicated(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Concurrent auth failures contend on _login_lock and share one re-login."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        fake_dolphin_cloud.api_key = "rotated-api-key"
+        fake_dolphin_cloud.clear_calls()
+
+        both_failed = asyncio.Event()
+        initial_failures = 0
+        orig_is_energy_meter = coordinator.dolphin.isEnergyMeter
+
+        async def _synchronized_energy_meter(user: User, device: str) -> str:
+            nonlocal initial_failures
+            if user.api == TEST_API_KEY:
+                initial_failures += 1
+                if initial_failures == 2:
+                    both_failed.set()
+                await both_failed.wait()
+            return await orig_is_energy_meter(user, device)
+
+        with patch.object(
+            coordinator.dolphin,
+            "isEnergyMeter",
+            side_effect=_synchronized_energy_meter,
+        ):
+            results = await asyncio.gather(
+                coordinator._async_call(
+                    coordinator.dolphin.isEnergyMeter, DEVICE_ID_PRIMARY
+                ),
+                coordinator._async_call(
+                    coordinator.dolphin.isEnergyMeter, DEVICE_ID_PRIMARY
+                ),
+            )
+
+        assert results == ["1", "1"]
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["is_energy_meter"])) == 4
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
+        assert coordinator.user is not None
+        assert coordinator.user.api == "rotated-api-key"
+
+    async def test_coordinator_async_send_retries_once_on_auth_error(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """async_send re-authenticates once on rejected API key and succeeds."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        fake_dolphin_cloud.api_key = "rotated-api-key"
+        fake_dolphin_cloud.clear_calls()
+
+        await coordinator.async_send(
+            coordinator.dolphin.turnOnManually, 58, DEVICE_ID_PRIMARY
+        )
+
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
+        assert fake_dolphin_cloud.device_states[DEVICE_ID_PRIMARY]["Power"] == "ON"
+        assert coordinator.user is not None
+        assert coordinator.user.api == "rotated-api-key"
+
+    async def test_coordinator_async_send_login_error_starts_reauth_and_raises(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """DolphinLoginError during async_send clears user and triggers reauth."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        fake_dolphin_cloud.api_key = "rotated-api-key"
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_api_key"],
+            (200, AUTH_FAILED_BODY),
+        )
+
+        with pytest.raises(HomeAssistantError) as exc_info:
+            await coordinator.async_send(
+                coordinator.dolphin.turnOffManually, DEVICE_ID_PRIMARY
+            )
+        await hass.async_block_till_done()
+
+        assert exc_info.value.translation_domain == DOMAIN
+        assert exc_info.value.translation_key == "command_failed"
+        assert exc_info.value.translation_placeholders is not None
+        assert exc_info.value.translation_placeholders["error"]
+        assert coordinator.user is None
+        assert (
+            len(list(init_integration.async_get_active_flows(hass, {SOURCE_REAUTH})))
+            == 1
+        )
+
+    async def test_coordinator_async_send_error_refreshes_and_raises_translated(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """DolphinError during async_send triggers refresh and raises command_failed."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["turn_on_manually"],
+            (500, HTML_ERROR_BODY),
+        )
+
+        with (
+            patch.object(
+                coordinator, "async_request_refresh", new_callable=AsyncMock
+            ) as mock_refresh,
+            pytest.raises(HomeAssistantError) as exc_info,
+        ):
+            await coordinator.async_send(
+                coordinator.dolphin.turnOnManually, 58, DEVICE_ID_PRIMARY
+            )
+
+        assert exc_info.value.translation_domain == DOMAIN
+        assert exc_info.value.translation_key == "command_failed"
+        assert exc_info.value.translation_placeholders is not None
+        assert "500" in exc_info.value.translation_placeholders["error"]
+        mock_refresh.assert_awaited_once()
+
+    async def test_coordinator_check_sabbath_mode(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+    ) -> None:
+        """check_sabbath_mode raises translated ServiceValidationError when active."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        coordinator.check_sabbath_mode(DEVICE_ID_PRIMARY)
+
+        coordinator.data[DEVICE_ID_PRIMARY].shabbat = True
+        with pytest.raises(ServiceValidationError) as exc_info:
+            coordinator.check_sabbath_mode(DEVICE_ID_PRIMARY)
+        assert exc_info.value.translation_domain == DOMAIN
+        assert exc_info.value.translation_key == "sabbath_mode"
+
+    async def test_coordinator_async_stop_heating_independent_flags(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """async_stop_heating turns off power and fixedTemperature independently."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        device = coordinator.data[DEVICE_ID_PRIMARY]
+
+        assert await coordinator.async_stop_heating("MISSING") is False
+        assert await coordinator.async_stop_heating(DEVICE_ID_PRIMARY) is False
+
+        # Fixed temperature alone (power=False) still gets turned off.
+        device.power = False
+        device.fixedTemperature = True
+        assert await coordinator.async_stop_heating(DEVICE_ID_PRIMARY) is True
+        assert device.fixedTemperature is False
+        assert (
+            len(
+                fake_dolphin_cloud.get_calls(
+                    API_ENDPOINTS["turn_off_fixed_temperature"]
+                )
+            )
+            == 1
+        )
+        assert (
+            len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"]))
+            == 0
+        )
+
+        # Both active -> both turned off and active drop cleared.
+        device.power = True
+        device.fixedTemperature = True
+        coordinator.set_active_drop(DEVICE_ID_PRIMARY, 3, 50)
+        assert await coordinator.async_stop_heating(DEVICE_ID_PRIMARY) is True
+        assert device.power is False
+        assert device.fixedTemperature is False
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+        assert (
+            len(
+                fake_dolphin_cloud.get_calls(
+                    API_ENDPOINTS["turn_off_fixed_temperature"]
+                )
+            )
+            == 2
+        )
+        assert (
+            len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"]))
+            == 1
+        )
+
+    async def test_coordinator_per_boiler_offline_availability(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """One offline boiler becomes unavailable while its sibling stays available."""
+        fake_dolphin_cloud.devices = make_multi_devices_payload()
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_SECONDARY, **make_main_screen_data()
+        )
+        fake_dolphin_cloud.energy_meters[DEVICE_ID_SECONDARY] = "1"
+        mock_config_entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        primary_state = hass.states.get("water_heater.master_boiler")
+        guest_state = hass.states.get("water_heater.guest_boiler")
+        guest_switch = hass.states.get("switch.guest_boiler_sabbath_mode")
+        guest_sensor = hass.states.get("sensor.guest_boiler_electric_current")
+        guest_conn = hass.states.get("binary_sensor.guest_boiler_cloud_connection")
+        assert primary_state is not None
+        assert guest_state is not None
+        assert guest_switch is not None
+        assert guest_sensor is not None
+        assert guest_conn is not None
+        assert primary_state.state != STATE_UNAVAILABLE
+        assert guest_state.state != STATE_UNAVAILABLE
+        assert guest_switch.state != STATE_UNAVAILABLE
+        assert guest_sensor.state != STATE_UNAVAILABLE
+        assert guest_conn.state == "on"
+
+        # Remove secondary boiler from cloud state -> wifi_timeout for secondary only.
+        del fake_dolphin_cloud.device_states[DEVICE_ID_SECONDARY]
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+        primary_state = hass.states.get("water_heater.master_boiler")
+        guest_state = hass.states.get("water_heater.guest_boiler")
+        guest_switch = hass.states.get("switch.guest_boiler_sabbath_mode")
+        guest_sensor = hass.states.get("sensor.guest_boiler_electric_current")
+        guest_conn = hass.states.get("binary_sensor.guest_boiler_cloud_connection")
+        assert primary_state is not None
+        assert guest_state is not None
+        assert guest_switch is not None
+        assert guest_sensor is not None
+        assert guest_conn is not None
+        assert primary_state.state != STATE_UNAVAILABLE
+        assert guest_state.state == STATE_UNAVAILABLE
+        assert guest_switch.state == STATE_UNAVAILABLE
+        assert guest_sensor.state == STATE_UNAVAILABLE
+        assert guest_conn.state == "on"
+
+        # Restore secondary boiler -> comes back available.
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_SECONDARY, **make_main_screen_data()
+        )
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+        guest_state = hass.states.get("water_heater.guest_boiler")
+        guest_switch = hass.states.get("switch.guest_boiler_sabbath_mode")
+        guest_sensor = hass.states.get("sensor.guest_boiler_electric_current")
+        assert guest_state is not None
+        assert guest_switch is not None
+        assert guest_sensor is not None
+        assert guest_state.state != STATE_UNAVAILABLE
+        assert guest_switch.state != STATE_UNAVAILABLE
+        assert guest_sensor.state != STATE_UNAVAILABLE
+
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_coordinator_native_api_skips_offline_boiler(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """Native API settings/timers polling skips offline devices."""
+        fake_dolphin_cloud.devices = make_multi_devices_payload()
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_SECONDARY, **make_main_screen_data()
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_LOGIN, _native_login_ok()
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
+
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_native_skip_offline",
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        del fake_dolphin_cloud.device_states[DEVICE_ID_SECONDARY]
+        fake_dolphin_cloud.clear_calls()
+        freezer.tick(UPDATE_INTERVAL)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+        settings_calls = fake_dolphin_cloud.get_calls(ENDPOINT_GET_SETTINGS)
+        timer_calls = fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)
+        assert [c.data["deviceName"] for c in settings_calls if c.data] == [
+            DEVICE_ID_PRIMARY
+        ]
+        assert [c.data["deviceName"] for c in timer_calls if c.data] == [
+            DEVICE_ID_PRIMARY
+        ]
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_energy_meter_preserved_via_entity_registry_on_flaky_zero(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Existing electric_current registry entry preserves meter on flaky '0'."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        fake_dolphin_cloud.energy_meters[DEVICE_ID_PRIMARY] = "0"
+        fake_dolphin_cloud.clear_calls()
+
+        await coordinator.async_fetch_energy_meters()
+
+        assert coordinator.energy_meters[DEVICE_ID_PRIMARY] is True
+        assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["is_energy_meter"]) == []
+
+    async def test_energy_meter_response_error_warns_and_defaults_false(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """DolphinResponseError from isEnergyMeter logs a warning without failing."""
+        mock_config_entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["is_energy_meter"],
+            (200, json.dumps({"Error": "wifi_timeout"})),
+        )
+
+        with caplog.at_level(logging.WARNING):
+            assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator: UpdateCoordinator = mock_config_entry.runtime_data
+        assert coordinator.energy_meters[DEVICE_ID_PRIMARY] is False
+        assert f"Could not check energy meter for {DEVICE_ID_PRIMARY}" in caplog.text
+
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_sync_active_drops_auto_matches_preserves_and_skips_offline(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+    ) -> None:
+        """_sync_active_drops matches targetTemperature and preserves active switch."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        device = Device(
+            make_main_screen_data(
+                Power="ON",
+                targetTemperature=50,
+            )
+        )
+        coordinator._sync_active_drops({DEVICE_ID_PRIMARY: device})
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 3
+
+        # Shifting shower temperatures mid-heat preserves the active drop index.
+        device.showerTemperature = [
+            {"temp": 40},
+            {"temp": 45},
+            {"temp": 52},
+            {"temp": 58},
+            {"temp": 64},
+            {"temp": 70},
+        ]
+        coordinator._sync_active_drops({DEVICE_ID_PRIMARY: device})
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 3
+
+        # Offline device preserves prior active drop selection.
+        device.online = False
+        device.power = False
+        coordinator._sync_active_drops({DEVICE_ID_PRIMARY: device})
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) == 3
+
+        # Online + off clears active drop.
+        device.online = True
+        coordinator._sync_active_drops({DEVICE_ID_PRIMARY: device})
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+
+        # Fixed temperature / Sabbath clears active drop.
+        device.power = True
+        device.fixedTemperature = True
+        coordinator.set_active_drop(DEVICE_ID_PRIMARY, 3, 50)
+        coordinator._sync_active_drops({DEVICE_ID_PRIMARY: device})
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+
+        device.fixedTemperature = False
+        device.shabbat = True
+        coordinator.set_active_drop(DEVICE_ID_PRIMARY, 3, 50)
+        coordinator._sync_active_drops({DEVICE_ID_PRIMARY: device})
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+
+    async def test_coordinator_async_stop_heating_partial_failure_notifies(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Partial failure in async_stop_heating commits state and notifies."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_PRIMARY, Power="ON", fixedTemperature="ON"
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        device = coordinator.data[DEVICE_ID_PRIMARY]
+        coordinator.set_active_drop(DEVICE_ID_PRIMARY, 3, 50)
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["turn_off_fixed_temperature"],
+            (500, HTML_ERROR_BODY),
+        )
+
+        notified = 0
+
+        @callback
+        def _listener() -> None:
+            nonlocal notified
+            notified += 1
+
+        unsub = coordinator.async_add_listener(_listener)
+        try:
+            with pytest.raises(HomeAssistantError) as exc_info:
+                await coordinator.async_stop_heating(DEVICE_ID_PRIMARY)
+        finally:
+            unsub()
+
+        assert exc_info.value.translation_key == "command_failed"
+        assert device.power is False
+        assert device.fixedTemperature is True
+        assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+        assert notified >= 1
+
+    async def test_coordinator_double_plain_auth_error_raises_update_failed(
+        self,
+        hass: HomeAssistant,
+        init_integration: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Persistent API key rejection after re-login raises UpdateFailed."""
+        coordinator: UpdateCoordinator = init_integration.runtime_data
+        fake_dolphin_cloud.clear_calls()
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"],
+            (200, json.dumps({"Error": "Authentication failure"})),
+        )
+
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_api_key"])) == 1
+        assert (
+            len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_main_screen_data"]))
+            == 2
+        )

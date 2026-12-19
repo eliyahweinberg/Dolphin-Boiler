@@ -246,7 +246,7 @@ class TestConfigFlow:
             aiohttp.ClientConnectionError("network unreachable"),
         ],
     )
-    async def test_user_flow_cloud_errors_show_auth_error(
+    async def test_user_flow_cloud_errors_show_cannot_connect(
         self,
         hass: HomeAssistant,
         fake_dolphin_cloud: FakeDolphinCloud,
@@ -270,7 +270,7 @@ class TestConfigFlow:
 
         assert result.get("type") is FlowResultType.FORM
         assert result.get("step_id") == "user"
-        assert result.get("errors") == {"base": "auth"}
+        assert result.get("errors") == {"base": "cannot_connect"}
 
     @pytest.mark.parametrize(
         ("username", "password"),
@@ -303,7 +303,7 @@ class TestConfigFlow:
         assert result.get("errors") == {"base": "auth"}
         assert fake_dolphin_cloud.calls == []
 
-    async def test_user_flow_get_devices_failure_shows_auth_error(
+    async def test_user_flow_get_devices_failure_shows_cannot_connect(
         self,
         hass: HomeAssistant,
         fake_dolphin_cloud: FakeDolphinCloud,
@@ -326,7 +326,7 @@ class TestConfigFlow:
 
         assert result.get("type") is FlowResultType.FORM
         assert result.get("step_id") == "user"
-        assert result.get("errors") == {"base": "auth"}
+        assert result.get("errors") == {"base": "cannot_connect"}
 
     @pytest.mark.parametrize(
         "duplicate_username",
@@ -3703,8 +3703,14 @@ def test_strings_and_english_translations_in_sync() -> None:
     }
     assert set(config["error"].keys()) == {
         "auth",
+        "cannot_connect",
         "native_auth",
         "schedule_label_required",
+    }
+    assert set(strings_data["exceptions"].keys()) == {
+        "sabbath_mode",
+        "fixed_temperature",
+        "command_failed",
     }
     assert set(config["abort"].keys()) == {
         "already_configured",

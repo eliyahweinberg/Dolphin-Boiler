@@ -51,7 +51,8 @@
       }
     },
     "error": {
-      "auth": "Invalid Dolphin credentials or failed to connect.",
+      "auth": "Invalid Dolphin username or password.",
+      "cannot_connect": "Could not connect to Dolphin. Try again in a moment.",
       "native_auth": "Dolphin account succeeded, but native mobile API login failed.",
       "schedule_label_required": "Enter a label name."
     },
@@ -462,6 +463,17 @@
           "description": "Dolphin device identifier (optional when only one device is configured)."
         }
       }
+    }
+  },
+  "exceptions": {
+    "sabbath_mode": {
+      "message": "The boiler is in Sabbath mode. Turn off Sabbath mode to control it."
+    },
+    "fixed_temperature": {
+      "message": "Fixed temperature is on. Turn it off before you choose a number of showers."
+    },
+    "command_failed": {
+      "message": "The command to Dolphin failed. Check the boiler and try again. Reason: {error}"
     }
   }
 }

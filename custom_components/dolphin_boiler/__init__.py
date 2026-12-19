@@ -10,7 +10,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .API.dolphin import Dolphin, DolphinAuthError, DolphinError
+from .API.dolphin import Dolphin, DolphinError, DolphinLoginError
 from .API.dolphin_native import DolphinNative, DolphinNativeAuthError
 from .config_flow import is_native_api_enabled
 from .const import (
@@ -55,7 +55,7 @@ async def async_setup_entry(
     coordinator = UpdateCoordinator(hass, entry, dolphin)
     try:
         await coordinator.async_ensure_user()
-    except DolphinAuthError as err:
+    except DolphinLoginError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except DolphinError as err:
         outage_tracker.mark_down(entry.entry_id, err)
@@ -72,6 +72,8 @@ async def async_setup_entry(
 
     try:
         await coordinator.async_fetch_energy_meters()
+    except DolphinLoginError as err:
+        raise ConfigEntryAuthFailed(str(err)) from err
     except DolphinError as err:
         outage_tracker.mark_down(entry.entry_id, err)
         raise ConfigEntryNotReady(str(err)) from err

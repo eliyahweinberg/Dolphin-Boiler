@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .API.dolphin import Dolphin, DolphinError
+from .API.dolphin import Dolphin, DolphinError, DolphinLoginError
 from .API.dolphin_native import DolphinNative, DolphinNativeAuthError
 from .const import (
     ATTR_DEVICE_NAME,
@@ -62,6 +62,7 @@ _STEP_DELETE_SCHEDULE = "delete_schedule"
 
 _ERROR_FIELD_BASE = "base"
 _ERROR_AUTH = "auth"
+_ERROR_CANNOT_CONNECT = "cannot_connect"
 _ERROR_NATIVE_AUTH = "native_auth"
 _ERROR_SCHEDULE_ACTION_FAILED = "schedule_action_failed"
 
@@ -355,8 +356,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Validate cloud and optional native credentials, returning an error key."""
         if not username or not password:
             return _ERROR_AUTH
-        if not await self._test_credentials(username, password):
-            return _ERROR_AUTH
+        if (error := await self._test_credentials(username, password)) is not None:
+            return error
         if check_native and not await _test_native_credentials(
             self.hass,
             username,
@@ -365,14 +366,18 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return _ERROR_NATIVE_AUTH
         return None
 
-    async def _test_credentials(self, username: str, password: str) -> bool:
+    async def _test_credentials(self, username: str, password: str) -> str | None:
+        """Validate credentials against Dolphin cloud, returning an error key."""
         dolphin = Dolphin(async_get_clientsession(self.hass))
         try:
             await dolphin.login(username, password)
+        except DolphinLoginError as err:
+            _LOGGER.warning("Dolphin login rejected: %s", err)
+            return _ERROR_AUTH
         except DolphinError as err:
-            _LOGGER.warning("Dolphin login failed: %s", err)
-            return False
-        return True
+            _LOGGER.warning("Could not connect to Dolphin: %s", err)
+            return _ERROR_CANNOT_CONNECT
+        return None
 
 
 class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):

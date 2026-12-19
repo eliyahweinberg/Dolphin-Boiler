@@ -100,12 +100,6 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
             )
         }
 
-    @property
-    def available(self) -> bool:
-        """Return availability."""
-        device = self._get_device()
-        return super().available and device is not None and not device.shabbat
-
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the water heater on."""
         await self.async_set_operation_mode(STATE_ELECTRIC)
@@ -116,58 +110,44 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set temperature."""
+        self.coordinator.check_sabbath_mode(self._device)
         temperature = kwargs.get(ATTR_TEMPERATURE)
         if temperature is None:
             return
         if (device_data := self._get_device()) is None:
             return
         if device_data.temperature is None or temperature >= device_data.temperature:
-            user = await self.coordinator.async_ensure_user()
-            await self.coordinator.dolphin.turnOnManually(
-                user,
+            await self.coordinator.async_send(
+                self.coordinator.dolphin.turnOnManually,
                 temperature,
                 self._device,
             )
             if device_data.fixedTemperature:
-                await self.coordinator.dolphin.turnOnFixedTemperature(
-                    user,
+                await self.coordinator.async_send(
+                    self.coordinator.dolphin.turnOnFixedTemperature,
                     self._device,
                     temperature,
                 )
+            await self.coordinator.async_refresh()
         else:
             device_data.targetTemperature = device_data.temperature
-
-        await self.coordinator.async_request_refresh()
-        self.async_write_ha_state()
+            self.async_write_ha_state()
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         """Set operation mode."""
+        self.coordinator.check_sabbath_mode(self._device)
         if (device_data := self._get_device()) is None:
             return
-        if operation_mode == STATE_OFF and device_data.power:
-            user = await self.coordinator.async_ensure_user()
-            await self.coordinator.dolphin.turnOffManually(
-                user,
-                self._device,
-            )
-            if device_data.fixedTemperature:
-                await self.coordinator.dolphin.turnOffFixedTemperature(
-                    user,
-                    self._device,
-                )
-                device_data.fixedTemperature = False
-            await self.coordinator.async_request_refresh()
-            self.async_write_ha_state()
-
+        if operation_mode == STATE_OFF:
+            if await self.coordinator.async_stop_heating(self._device):
+                await self.coordinator.async_refresh()
         elif operation_mode == STATE_ELECTRIC and not device_data.power:
-            user = await self.coordinator.async_ensure_user()
-            await self.coordinator.dolphin.turnOnManually(
-                user,
+            await self.coordinator.async_send(
+                self.coordinator.dolphin.turnOnManually,
                 self._attr_max_temp,
                 self._device,
             )
-            await self.coordinator.async_request_refresh()
-            self.async_write_ha_state()
+            await self.coordinator.async_refresh()
 
 
 if not hasattr(WaterHeaterEntity, "native_temperature_unit"):

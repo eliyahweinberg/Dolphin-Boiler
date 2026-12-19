@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..const import API_AUTH_FAILED, MIN_TEMP, MIN_TRIGGER_THRESHOLD
+from ..const import API_AUTH_FAILED, MIN_TEMP, MIN_TRIGGER_THRESHOLD, SHOWER_TEMP_KEY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -181,6 +181,7 @@ class Device:
     """Object holding all information of Dolphin device."""
 
     def __init__(self, data: dict[str, Any] | None = None) -> None:
+        self.online: bool = True
         self.power: bool = False
         self._energy: float = 0
         self._temperature: float | None = None
@@ -227,16 +228,31 @@ class Device:
             parsed if parsed is not None and parsed > 0 else MIN_TEMP
         )
 
+    def shower_temperature(self, showers: int) -> float | None:
+        """Return the configured target temperature for a 1-based shower count."""
+        if (
+            not self.showerTemperature
+            or showers < 1
+            or len(self.showerTemperature) < showers
+        ):
+            return None
+        entry = self.showerTemperature[showers - 1]
+        if not isinstance(entry, dict):
+            return None
+        parsed = _to_float(entry.get(SHOWER_TEMP_KEY))
+        if parsed is None:
+            return None
+        return int(parsed) if parsed.is_integer() else parsed
+
     def update_from_dict(self, data: dict[str, Any] | None) -> Device:
         """Return Device object from Dolphin API response."""
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not data:
             return self
 
         if _power := data.get(API_KEY_POWER):
             self.power = _power == API_STATE_ON
 
-        if API_KEY_ENERGY in data:
-            self.energy = data[API_KEY_ENERGY]
+        self.energy = data.get(API_KEY_ENERGY)
         if API_KEY_TEMPERATURE in data:
             self.temperature = data[API_KEY_TEMPERATURE]
         if API_KEY_TARGET_TEMPERATURE in data:
@@ -246,37 +262,35 @@ class Device:
         if isinstance(_shower_temperature, list):
             self.showerTemperature = _shower_temperature
 
-        if _shabbat := data.get(API_KEY_SHABBAT):
-            self.shabbat = _shabbat == API_STATE_ON
+        self.shabbat = data.get(API_KEY_SHABBAT) == API_STATE_ON
 
         if _fixed_temperature := data.get(API_KEY_FIXED_TEMPERATURE):
             self.fixedTemperature = _fixed_temperature == API_STATE_ON
 
-        if API_KEY_ESTIMATED_TARGET_TIME in data:
-            raw_est = data[API_KEY_ESTIMATED_TARGET_TIME]
-            if isinstance(raw_est, str):
-                stripped = raw_est.strip()
-                self.estimatedTargetTime = stripped if stripped else None
-            else:
-                self.estimatedTargetTime = None
-        elif not self.power:
+        raw_est = data.get(API_KEY_ESTIMATED_TARGET_TIME)
+        if isinstance(raw_est, str):
+            stripped = raw_est.strip()
+            self.estimatedTargetTime = stripped if stripped else None
+        else:
             self.estimatedTargetTime = None
 
         return self
 
 
 def _to_float(value: Any) -> float | None:
-    """Convert int, float, or numeric string to float, or None on invalid input."""
+    """Convert numeric value or string to finite float, else None."""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int | float):
-        return float(value)
-    if isinstance(value, str):
+        parsed = float(value)
+    elif isinstance(value, str):
         try:
-            return float(value)
+            parsed = float(value)
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def _to_int(value: Any) -> int | None:

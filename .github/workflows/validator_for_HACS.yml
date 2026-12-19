@@ -1,10 +1,14 @@
 name: HACS Action
 
+# No schedule: GitHub turns a scheduled workflow off completely when the repository
+# is inactive for 60 days, also for pushes and pull requests.
 on:
   push:
   pull_request:
-  schedule:
-    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   hacs:
