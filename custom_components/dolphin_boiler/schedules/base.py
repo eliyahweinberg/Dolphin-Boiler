@@ -218,6 +218,7 @@ class BaseScheduleHandler[
         schedule_id: str,
         device_name: str,
         payload: ValidatedT,
+        existing: TimerT | None = None,
     ) -> bool:
         """Update an existing schedule via the native API."""
 

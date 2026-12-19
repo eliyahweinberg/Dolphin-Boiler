@@ -2653,6 +2653,8 @@ class TestOptionsFlowMenuAndTimers:
             3,
             False,
             "TargetOnly",
+            is_temperature_reduction="0",
+            max_showers="0",
         )
 
         # 2. Range timer pre-fills end_time and aborts if timer disappears mid-flow
@@ -3162,6 +3164,8 @@ class TestOptionsFlowMenuAndTimers:
             3,
             True,
             "Weekend",
+            is_temperature_reduction="0",
+            max_showers="0",
         )
 
         # Clear label with empty string
@@ -3192,7 +3196,109 @@ class TestOptionsFlowMenuAndTimers:
         assert clear_res.get("type") is FlowResultType.ABORT
         assert clear_res.get("reason") == "schedule_updated"
         native_api.fixed_timers.edit.assert_awaited_once_with(
-            "f1", "DEV_001", "07:00:00", "09:00:00", ["Sun"], False, 50, 3, True, ""
+            "f1",
+            "DEV_001",
+            "07:00:00",
+            "09:00:00",
+            ["Sun"],
+            False,
+            50,
+            3,
+            True,
+            "",
+            is_temperature_reduction="0",
+            max_showers="0",
+        )
+
+    async def test_edit_fixed_schedule_preserves_paid_fields(
+        self, hass: HomeAssistant
+    ) -> None:
+        """Options flow preserves paid fields without exposing them in the form."""
+        existing = FixedTemperatureTimer(
+            id="f1",
+            is_active=True,
+            begin_time="07:00:00",
+            end_time="09:00:00",
+            days=["Sun"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=3,
+            temperature=50,
+            label="Paid",
+            is_temperature_reduction="1",
+            max_showers="3",
+        )
+        entry, _, native_api = _setup_loaded_entry(
+            hass,
+            fixed_modes={"DEV_001"},
+            fixed_timers={"DEV_001": {"f1": existing}},
+        )
+        assert native_api is not None
+
+        menu = await hass.config_entries.options.async_init(entry.entry_id)
+        select = await hass.config_entries.options.async_configure(
+            menu["flow_id"],
+            user_input={"next_step_id": "edit_schedule"},
+        )
+        options = _timer_select_options(select.get("data_schema"))
+        details = await hass.config_entries.options.async_configure(
+            select["flow_id"],
+            user_input={ATTR_SCHEDULE_ID: options[0]["value"]},
+        )
+        assert details.get("step_id") == "edit_fixed_schedule_details"
+        schema_keys = set(_schema_defaults(details.get("data_schema")).keys())
+        assert "is_temperature_reduction" not in schema_keys
+        assert "isTemperatureReduction" not in schema_keys
+        assert "max_showers" not in schema_keys
+        assert "maxShowers" not in schema_keys
+
+        # Trigger a validation error first to confirm paid fields survive retry.
+        err_result = await hass.config_entries.options.async_configure(
+            details["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "08:00:00",
+                ATTR_END_TIME: "10:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: [],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 55,
+                ATTR_TRIGGER_THRESHOLD: 2,
+                ATTR_PREHEAT_FOR_START_TIME: False,
+                ATTR_LABEL: "Paid",
+            },
+        )
+        assert err_result.get("type") is FlowResultType.FORM
+        assert err_result.get("errors") == {"base": "days_required"}
+
+        updated = await hass.config_entries.options.async_configure(
+            err_result["flow_id"],
+            user_input={
+                ATTR_BEGIN_TIME: "08:00:00",
+                ATTR_END_TIME: "10:00:00",
+                ATTR_TARGET_TIME_ONLY: False,
+                ATTR_DAYS: ["Mon"],
+                ATTR_IS_ONCE: False,
+                ATTR_TEMPERATURE: 55,
+                ATTR_TRIGGER_THRESHOLD: 2,
+                ATTR_PREHEAT_FOR_START_TIME: False,
+                ATTR_LABEL: "Paid",
+            },
+        )
+        assert updated.get("type") is FlowResultType.ABORT
+        assert updated.get("reason") == "schedule_updated"
+        native_api.fixed_timers.edit.assert_awaited_once_with(
+            "f1",
+            "DEV_001",
+            "08:00:00",
+            "10:00:00",
+            ["Mon"],
+            False,
+            55,
+            2,
+            False,
+            "Paid",
+            is_temperature_reduction="1",
+            max_showers="3",
         )
 
 

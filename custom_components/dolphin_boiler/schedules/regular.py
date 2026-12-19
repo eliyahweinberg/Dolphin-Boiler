@@ -248,6 +248,7 @@ class RegularScheduleHandler(
         schedule_id: str,
         device_name: str,
         payload: ValidatedTimerInput,
+        existing: Timer | None = None,
     ) -> bool:
         """Update a regular timer via the native API."""
         return await native_api.timers.edit(schedule_id, device_name, *payload)

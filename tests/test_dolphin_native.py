@@ -126,6 +126,8 @@ def _sample_fixed_timer_dict(
     trigger_threshold: str = "5",
     temperature: str = "52",
     label: str = "Morning",
+    is_temperature_reduction: str = "0",
+    max_showers: str = "0",
 ) -> dict[str, Any]:
     return {
         "ID": timer_id,
@@ -138,6 +140,8 @@ def _sample_fixed_timer_dict(
         "triggerThreshold": trigger_threshold,
         "temperature": temperature,
         "label": label,
+        "isTemperatureReduction": is_temperature_reduction,
+        "maxShowers": max_showers,
     }
 
 
@@ -1597,6 +1601,8 @@ class TestFixedTemperatureNativeApi:
                             trigger_threshold="0",
                             temperature="48",
                             label="",
+                            is_temperature_reduction="1",
+                            max_showers="3",
                         ),
                     ]
                 ),
@@ -1618,6 +1624,8 @@ class TestFixedTemperatureNativeApi:
                 trigger_threshold=5,
                 temperature=52,
                 label="Morning",
+                is_temperature_reduction="0",
+                max_showers="0",
             ),
             FixedTemperatureTimer(
                 id="202",
@@ -1630,6 +1638,8 @@ class TestFixedTemperatureNativeApi:
                 trigger_threshold=0,
                 temperature=48,
                 label="",
+                is_temperature_reduction="1",
+                max_showers="3",
             ),
         ]
         call = fake_dolphin_cloud.get_calls(ENDPOINT_GET_FIXED_TIMERS)[-1]
@@ -2016,3 +2026,118 @@ class TestFixedTemperatureNativeApi:
         native_edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
         assert native_edit_call.data is not None
         assert native_edit_call.data["label"] == "NativeFixedEdit"
+
+    async def test_fixed_timer_edit_preserves_passthrough_fields(
+        self,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        client_session: aiohttp.ClientSession,
+    ) -> None:
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+        client = DolphinNative(client_session, TEST_USERNAME, TEST_PASSWORD)
+
+        # Creating a new fixed timer always sends "0" for both fields.
+        assert (
+            await client.fixed_timers.set(
+                DEVICE_ID_PRIMARY,
+                "07:00",
+                "08:00",
+                ["Sun"],
+                False,
+                50,
+                4,
+                True,
+            )
+            is True
+        )
+        set_call = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)[-1]
+        assert set_call.data is not None
+        assert set_call.data["isTemperatureReduction"] == "0"
+        assert set_call.data["maxShowers"] == "0"
+
+        # fixed_timers.edit forwards non-zero stripped values verbatim.
+        assert (
+            await client.fixed_timers.edit(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                "09:00",
+                ["Mon"],
+                False,
+                52,
+                3,
+                False,
+                is_temperature_reduction=" 1 ",
+                max_showers=" 3 ",
+            )
+            is True
+        )
+        edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert edit_call.data is not None
+        assert edit_call.data["isTemperatureReduction"] == "1"
+        assert edit_call.data["maxShowers"] == "3"
+
+        # fixed_timers.edit falls back to "0" for blank/whitespace values.
+        assert (
+            await client.fixed_timers.edit(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                "09:00",
+                ["Mon"],
+                False,
+                52,
+                3,
+                False,
+                is_temperature_reduction="",
+                max_showers="   ",
+            )
+            is True
+        )
+        edit_blank_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert edit_blank_call.data is not None
+        assert edit_blank_call.data["isTemperatureReduction"] == "0"
+        assert edit_blank_call.data["maxShowers"] == "0"
+
+        # DolphinNative.edit_fixed_timer forwards passthrough values verbatim.
+        assert (
+            await client.edit_fixed_timer(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                "09:00",
+                ["Mon"],
+                False,
+                52,
+                3,
+                False,
+                is_temperature_reduction=" 2 ",
+                max_showers=" 4 ",
+            )
+            is True
+        )
+        native_edit_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert native_edit_call.data is not None
+        assert native_edit_call.data["isTemperatureReduction"] == "2"
+        assert native_edit_call.data["maxShowers"] == "4"
+
+        # DolphinNative.edit_fixed_timer defaults to "0" when omitted.
+        assert (
+            await client.edit_fixed_timer(
+                "901",
+                DEVICE_ID_PRIMARY,
+                "07:30",
+                "09:00",
+                ["Mon"],
+                False,
+                52,
+                3,
+                False,
+            )
+            is True
+        )
+        default_call = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)[-1]
+        assert default_call.data is not None
+        assert default_call.data["isTemperatureReduction"] == "0"
+        assert default_call.data["maxShowers"] == "0"

@@ -9,6 +9,7 @@ import pytest
 from custom_components.dolphin_boiler.API.models import (
     TIMER_ACTIVE_VALUE,
     TIMER_DAY_SEPARATOR,
+    TIMER_DEFAULT_PASSTHROUGH_VALUE,
     TIMER_KEY_BEGIN_TIME,
     TIMER_KEY_DAY,
     TIMER_KEY_END_TIME,
@@ -16,7 +17,9 @@ from custom_components.dolphin_boiler.API.models import (
     TIMER_KEY_IS_ACTIVE,
     TIMER_KEY_IS_ONCE,
     TIMER_KEY_IS_TARGET_ON_START,
+    TIMER_KEY_IS_TEMPERATURE_REDUCTION,
     TIMER_KEY_LABEL,
+    TIMER_KEY_MAX_SHOWERS,
     TIMER_KEY_QUANTITY,
     TIMER_KEY_TEMPERATURE,
     TIMER_KEY_TIME,
@@ -503,13 +506,71 @@ class TestFixedTemperatureTimer:
         assert timer is not None
         assert timer.temperature == expected
 
+    def test_fixed_timer_defaults_for_passthrough_fields(self) -> None:
+        timer = FixedTemperatureTimer(
+            id="10",
+            is_active=True,
+            begin_time="07:00",
+            end_time="08:00",
+            days=["Sun"],
+            is_once=False,
+            is_target_on_start=True,
+            trigger_threshold=2,
+            temperature=50,
+        )
+        assert timer.is_temperature_reduction == "0"
+        assert timer.max_showers == "0"
+
+    @pytest.mark.parametrize(
+        ("field", "attr"),
+        [
+            ("isTemperatureReduction", "is_temperature_reduction"),
+            ("maxShowers", "max_showers"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("raw_value", "expected"),
+        [
+            ("0", "0"),
+            ("1", "1"),
+            (" 3 ", "3"),
+            ("1.5", "1.5"),
+            (0, "0"),
+            (1, "1"),
+            (4, "4"),
+            (3.0, "3"),
+            (1.5, "1.5"),
+            (True, "1"),
+            (False, "0"),
+            (None, "0"),
+            ("", "0"),
+            ("   ", "0"),
+            (float("nan"), "0"),
+            (float("inf"), "0"),
+            (float("-inf"), "0"),
+            ([], "0"),
+            ({}, "0"),
+        ],
+    )
+    def test_from_dict_passthrough_field_parsing(
+        self, field: str, attr: str, raw_value: Any, expected: str
+    ) -> None:
+        timer = FixedTemperatureTimer.from_dict({"ID": "1", field: raw_value})
+        assert timer is not None
+        value = getattr(timer, attr)
+        assert type(value) is str
+        assert value == expected
+
     def test_fixed_timer_protocol_constants(self) -> None:
         assert TIMER_KEY_BEGIN_TIME == "beginTime"
         assert TIMER_KEY_END_TIME == "endTime"
         assert TIMER_KEY_IS_ONCE == "isOnce"
         assert TIMER_KEY_IS_TARGET_ON_START == "isTargetOnStart"
+        assert TIMER_KEY_IS_TEMPERATURE_REDUCTION == "isTemperatureReduction"
+        assert TIMER_KEY_MAX_SHOWERS == "maxShowers"
         assert TIMER_KEY_TRIGGER_THRESHOLD == "triggerThreshold"
         assert TIMER_KEY_TEMPERATURE == "temperature"
+        assert TIMER_DEFAULT_PASSTHROUGH_VALUE == "0"
 
         payload = {
             TIMER_KEY_ID: "300",
@@ -519,6 +580,8 @@ class TestFixedTemperatureTimer:
             TIMER_KEY_DAY: f"Mon{TIMER_DAY_SEPARATOR}Wed",
             TIMER_KEY_IS_ONCE: "0",
             TIMER_KEY_IS_TARGET_ON_START: "1",
+            TIMER_KEY_IS_TEMPERATURE_REDUCTION: "1",
+            TIMER_KEY_MAX_SHOWERS: "3",
             TIMER_KEY_TRIGGER_THRESHOLD: "3",
             TIMER_KEY_TEMPERATURE: "55",
             TIMER_KEY_LABEL: "Weekday",
@@ -534,6 +597,8 @@ class TestFixedTemperatureTimer:
             trigger_threshold=3,
             temperature=55,
             label="Weekday",
+            is_temperature_reduction="1",
+            max_showers="3",
         )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,12 +27,15 @@ TIMER_KEY_END_TIME = "endTime"
 TIMER_KEY_DAY = "day"
 TIMER_KEY_IS_ONCE = "isOnce"
 TIMER_KEY_IS_TARGET_ON_START = "isTargetOnStart"
+TIMER_KEY_IS_TEMPERATURE_REDUCTION = "isTemperatureReduction"
+TIMER_KEY_MAX_SHOWERS = "maxShowers"
 TIMER_KEY_TRIGGER_THRESHOLD = "triggerThreshold"
 TIMER_KEY_TEMPERATURE = "temperature"
 TIMER_KEY_QUANTITY = "quantity"
 TIMER_KEY_LABEL = "label"
 TIMER_BOOL_TRUE_VALUE = "1"
 TIMER_ACTIVE_VALUE = TIMER_BOOL_TRUE_VALUE
+TIMER_DEFAULT_PASSTHROUGH_VALUE = "0"
 TIMER_DAY_SEPARATOR = ","
 
 
@@ -96,6 +100,12 @@ class FixedTemperatureTimer(BaseTimer):
     is_target_on_start: bool
     trigger_threshold: int
     temperature: int | None
+    is_temperature_reduction: str = field(
+        default=TIMER_DEFAULT_PASSTHROUGH_VALUE, kw_only=True
+    )
+    max_showers: str = field(
+        default=TIMER_DEFAULT_PASSTHROUGH_VALUE, kw_only=True
+    )
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> FixedTemperatureTimer | None:
@@ -118,6 +128,10 @@ class FixedTemperatureTimer(BaseTimer):
             else MIN_TRIGGER_THRESHOLD
         )
         temperature = _to_int(data.get(TIMER_KEY_TEMPERATURE))
+        is_temperature_reduction = _to_passthrough_str(
+            data.get(TIMER_KEY_IS_TEMPERATURE_REDUCTION)
+        )
+        max_showers = _to_passthrough_str(data.get(TIMER_KEY_MAX_SHOWERS))
 
         return cls(
             id=timer_id,
@@ -130,6 +144,8 @@ class FixedTemperatureTimer(BaseTimer):
             trigger_threshold=trigger_threshold,
             temperature=temperature,
             label=label,
+            is_temperature_reduction=is_temperature_reduction,
+            max_showers=max_showers,
         )
 
 
@@ -282,6 +298,25 @@ def _to_scalar_str(value: Any) -> str:
     if isinstance(value, bool) or not isinstance(value, str | int):
         return ""
     return str(value).strip()
+
+
+def _to_passthrough_str(
+    value: Any,
+    default: str = TIMER_DEFAULT_PASSTHROUGH_VALUE,
+) -> str:
+    """Convert an API passthrough scalar to string, falling back to default."""
+    if isinstance(value, bool):
+        return TIMER_BOOL_TRUE_VALUE if value else TIMER_DEFAULT_PASSTHROUGH_VALUE
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return str(int(value)) if value.is_integer() else str(value)
+        return default
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped if stripped else default
+    return default
 
 
 def _parse_timer_days(value: Any) -> list[str]:
