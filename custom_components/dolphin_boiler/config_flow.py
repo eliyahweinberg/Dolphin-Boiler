@@ -932,6 +932,7 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
                     timer_id,
                     device_name,
                     validated,
+                    existing=timer,
                 ),
                 error_context=f"updating Dolphin schedule '{timer_id}'",
                 success_reason=_ABORT_SCHEDULE_UPDATED,

@@ -128,4 +128,4 @@ For automations and scripts (or manual calls via **Developer Tools → Actions**
 
 ### Limitations
 
-- `isTemperatureReduction` and `maxShowers` on fixed-temperature schedules require a paid Dolphin subscription and are not supported. Editing a fixed-temperature schedule from Home Assistant will reset those settings to `0` if they were previously configured in the Dolphin app.
+- `isTemperatureReduction` and `maxShowers` on fixed-temperature schedules require a paid Dolphin subscription and cannot be configured from Home Assistant. New schedules created from Home Assistant send `0` for both fields, while existing values configured in the Dolphin app are preserved unchanged when editing a schedule from Home Assistant.

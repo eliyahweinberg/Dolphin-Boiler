@@ -7,7 +7,12 @@ from collections.abc import Awaitable
 from datetime import time
 from typing import Any, Protocol
 
-from .models import BaseTimer, FixedTemperatureTimer, Timer
+from .models import (
+    TIMER_DEFAULT_PASSTHROUGH_VALUE,
+    BaseTimer,
+    FixedTemperatureTimer,
+    Timer,
+)
 
 NATIVE_API_BASE_PATH = "/API"
 
@@ -278,6 +283,9 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
         trigger_threshold: int,
         is_target_on_start: bool,
         label: str = "",
+        *,
+        is_temperature_reduction: str = TIMER_DEFAULT_PASSTHROUGH_VALUE,
+        max_showers: str = TIMER_DEFAULT_PASSTHROUGH_VALUE,
     ) -> bool:
         """Update an existing fixed-temperature timer by ID."""
         payload = self._build_payload(
@@ -290,6 +298,8 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
             trigger_threshold,
             is_target_on_start,
             label,
+            is_temperature_reduction=is_temperature_reduction,
+            max_showers=max_showers,
         )
         return await self._post_edit(timer_id, payload)
 
@@ -307,6 +317,9 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
         trigger_threshold: int,
         is_target_on_start: bool,
         label: str = "",
+        *,
+        is_temperature_reduction: str = TIMER_DEFAULT_PASSTHROUGH_VALUE,
+        max_showers: str = TIMER_DEFAULT_PASSTHROUGH_VALUE,
     ) -> dict[str, str]:
         return {
             **self._build_common_payload(
@@ -319,10 +332,15 @@ class FixedTimerApi(BaseTimerApi[FixedTemperatureTimer]):
             PARAM_BEGIN_TIME: _normalize_hhmm(begin_time),
             PARAM_END_TIME: _normalize_hhmm(end_time),
             PARAM_IS_TARGET_ON_START: self._format_api_bool(is_target_on_start),
-            # PARAM_IS_TEMPERATURE_REDUCTION and PARAM_MAX_SHOWERS require a paid
-            # Dolphin subscription and are not supported; send "0".
-            PARAM_IS_TEMPERATURE_REDUCTION: API_BOOL_FALSE,
-            PARAM_MAX_SHOWERS: API_BOOL_FALSE,
+            # getFixedTemperatureTimers.php returns both fields (they require a
+            # paid Dolphin subscription and are not editable from Home Assistant);
+            # send "0" for new schedules and preserve received values on edit.
+            PARAM_IS_TEMPERATURE_REDUCTION: (
+                is_temperature_reduction.strip() or TIMER_DEFAULT_PASSTHROUGH_VALUE
+            ),
+            PARAM_MAX_SHOWERS: (
+                max_showers.strip() or TIMER_DEFAULT_PASSTHROUGH_VALUE
+            ),
             PARAM_TEMPERATURE: str(temperature),
             PARAM_TRIGGER_THRESHOLD: str(trigger_threshold),
         }

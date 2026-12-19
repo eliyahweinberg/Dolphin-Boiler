@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -62,6 +63,7 @@ from .formatting import (
     parse_time,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _DEFAULT_FIXED_TEMPERATURE = 50
 _TIME_RANGE_SEPARATOR = "-"
 
@@ -382,9 +384,31 @@ class FixedScheduleHandler(
         schedule_id: str,
         device_name: str,
         payload: ValidatedFixedTimerInput,
+        existing: FixedTemperatureTimer | None = None,
     ) -> bool:
         """Update a fixed-temperature timer via the native API."""
-        return await native_api.fixed_timers.edit(schedule_id, device_name, *payload)
+        if existing is None:
+            fetched = await self.async_fetch(native_api, device_name)
+            if fetched is not None:
+                existing = next(
+                    (timer for timer in fetched if timer.id == schedule_id),
+                    None,
+                )
+        if existing is None:
+            _LOGGER.warning(
+                "Cannot edit fixed-temperature schedule '%s' for device '%s' "
+                "without existing schedule data",
+                schedule_id,
+                device_name,
+            )
+            return False
+        return await native_api.fixed_timers.edit(
+            schedule_id,
+            device_name,
+            *payload,
+            is_temperature_reduction=existing.is_temperature_reduction,
+            max_showers=existing.max_showers,
+        )
 
 
 FIXED_SCHEDULE = FixedScheduleHandler()

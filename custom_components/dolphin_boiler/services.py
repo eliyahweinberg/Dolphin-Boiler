@@ -69,11 +69,17 @@ async def _async_handle_edit(
         schedule=schedule,
     )
     payload = schedule.validate_service_input(call.data)
+    existing = (
+        schedule.get_timers(coordinator.data[device_name]).get(schedule_id)
+        if coordinator.data and device_name in coordinator.data
+        else None
+    )
     if not await schedule.async_update(
         native_api,
         schedule_id,
         device_name,
         payload,
+        existing=existing,
     ):
         raise HomeAssistantError(
             f"Failed to edit schedule '{schedule_id}' for device '{device_name}'"

@@ -14,7 +14,11 @@ from aiohttp.hdrs import METH_POST
 from yarl import URL
 
 from .dolphin import DolphinAuthError
-from .models import FixedTemperatureTimer, Timer
+from .models import (
+    TIMER_DEFAULT_PASSTHROUGH_VALUE,
+    FixedTemperatureTimer,
+    Timer,
+)
 from .timer_api import (
     ENDPOINT_DELETE_FIXED_TIMER as ENDPOINT_DELETE_FIXED_TIMER,
 )
@@ -264,6 +268,9 @@ class DolphinNative:
         trigger_threshold: int,
         is_target_on_start: bool,
         label: str = "",
+        *,
+        is_temperature_reduction: str = TIMER_DEFAULT_PASSTHROUGH_VALUE,
+        max_showers: str = TIMER_DEFAULT_PASSTHROUGH_VALUE,
     ) -> bool:
         """Update an existing fixed-temperature timer by ID."""
         return await self.fixed_timers.edit(
@@ -277,6 +284,8 @@ class DolphinNative:
             trigger_threshold,
             is_target_on_start,
             label,
+            is_temperature_reduction=is_temperature_reduction,
+            max_showers=max_showers,
         )
 
     async def enable_fixed_timer(self, timer_id: str) -> bool:

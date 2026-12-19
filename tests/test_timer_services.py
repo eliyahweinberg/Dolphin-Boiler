@@ -115,6 +115,8 @@ def _fixed_timer_dict(
     trigger_threshold: str = "5",
     temperature: str = "50",
     label: str = "Morning",
+    is_temperature_reduction: str = "0",
+    max_showers: str = "0",
 ) -> dict[str, Any]:
     return {
         "ID": timer_id,
@@ -127,6 +129,8 @@ def _fixed_timer_dict(
         "triggerThreshold": trigger_threshold,
         "temperature": temperature,
         "label": label,
+        "isTemperatureReduction": is_temperature_reduction,
+        "maxShowers": max_showers,
     }
 
 
@@ -1525,6 +1529,10 @@ async def test_fixed_schedule_ownership_and_cross_mode_validation(
     fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
     fake_dolphin_cloud.set_error(ENDPOINT_GET_SETTINGS, (500, HTML_ERROR_BODY))
     fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (500, HTML_ERROR_BODY))
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_FIXED_TIMERS,
+        (200, json.dumps([_fixed_timer_dict("999")])),
+    )
     fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
     fake_dolphin_cloud.set_error(ENDPOINT_DELETE_FIXED_TIMER, _done_ok())
     assert await hass.config_entries.async_setup(unsynced_entry.entry_id)
@@ -1870,4 +1878,208 @@ async def test_schedule_services_optional_label_and_validation(
         assert len(fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)) == 2
     finally:
         await hass.config_entries.async_unload(fixed_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_fixed_schedule_preserves_paid_fields_on_edit(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """edit_fixed_schedule preserves paid fields; set_fixed_schedule sends '0'."""
+    # 1. Synced coordinator data preserves non-zero values without extra fetch.
+    synced_entry = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_paid_synced",
+        fixed_mode=True,
+        fixed_timers=[
+            _fixed_timer_dict(
+                "201",
+                is_temperature_reduction="1",
+                max_showers="3",
+            )
+        ],
+    )
+    try:
+        fake_dolphin_cloud.clear_calls()
+        fake_dolphin_cloud.set_error(ENDPOINT_SET_FIXED_TIMER, _done_ok())
+        fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_FIXED_SCHEDULE,
+            {
+                ATTR_BEGIN_TIME: "07:00",
+                ATTR_END_TIME: "08:00",
+                ATTR_DAYS: ["Sun"],
+                ATTR_TEMPERATURE: 50,
+                ATTR_TRIGGER_THRESHOLD: 4,
+            },
+            blocking=True,
+        )
+        set_calls = fake_dolphin_cloud.get_calls(ENDPOINT_SET_FIXED_TIMER)
+        assert len(set_calls) == 1
+        assert set_calls[0].data is not None
+        assert set_calls[0].data["isTemperatureReduction"] == "0"
+        assert set_calls[0].data["maxShowers"] == "0"
+
+        fake_dolphin_cloud.clear_calls()
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "201",
+                ATTR_BEGIN_TIME: "07:30",
+                ATTR_END_TIME: "09:30",
+                ATTR_DAYS: ["Mon"],
+                ATTR_TEMPERATURE: 55,
+                ATTR_TRIGGER_THRESHOLD: 3,
+            },
+            blocking=True,
+        )
+        call_paths = [call.path for call in fake_dolphin_cloud.calls]
+        assert call_paths.index(ENDPOINT_EDIT_FIXED_TIMER) < call_paths.index(
+            ENDPOINT_GET_FIXED_TIMERS
+        )
+        edit_calls = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)
+        assert len(edit_calls) == 1
+        assert edit_calls[0].data is not None
+        assert edit_calls[0].data["isTemperatureReduction"] == "1"
+        assert edit_calls[0].data["maxShowers"] == "3"
+    finally:
+        await hass.config_entries.async_unload(synced_entry.entry_id)
+        await hass.async_block_till_done()
+
+    # 2. Unsynced timers: best-effort live fetch preserves non-zero values.
+    unsynced_fetch_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="unsynced_paid_fetch@example.com",
+        unique_id="unsynced_paid_fetch@example.com",
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options={CONF_ENABLE_NATIVE_API: True},
+        entry_id="entry_paid_unsynced_fetch",
+    )
+    unsynced_fetch_entry.add_to_hass(hass)
+    fake_dolphin_cloud.clear_calls()
+    fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_SETTINGS,
+        (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+    )
+    fake_dolphin_cloud.set_error(ENDPOINT_GET_FIXED_TIMERS, (500, HTML_ERROR_BODY))
+    fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+    assert await hass.config_entries.async_setup(unsynced_fetch_entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        coordinator: UpdateCoordinator = unsynced_fetch_entry.runtime_data
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+
+        fake_dolphin_cloud.clear_calls()
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS,
+            (
+                200,
+                json.dumps(
+                    [
+                        _fixed_timer_dict(
+                            "201",
+                            is_temperature_reduction="1",
+                            max_showers="3",
+                        )
+                    ]
+                ),
+            ),
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_EDIT_FIXED_SCHEDULE,
+            {
+                ATTR_SCHEDULE_ID: "201",
+                ATTR_BEGIN_TIME: "08:00",
+                ATTR_END_TIME: "10:00",
+                ATTR_DAYS: ["Tue"],
+                ATTR_TEMPERATURE: 52,
+                ATTR_TRIGGER_THRESHOLD: 2,
+            },
+            blocking=True,
+        )
+        call_paths = [call.path for call in fake_dolphin_cloud.calls]
+        assert call_paths.index(ENDPOINT_GET_FIXED_TIMERS) < call_paths.index(
+            ENDPOINT_EDIT_FIXED_TIMER
+        )
+        edit_calls = fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER)
+        assert len(edit_calls) == 1
+        assert edit_calls[0].data is not None
+        assert edit_calls[0].data["isTemperatureReduction"] == "1"
+        assert edit_calls[0].data["maxShowers"] == "3"
+    finally:
+        await hass.config_entries.async_unload(unsynced_fetch_entry.entry_id)
+        await hass.async_block_till_done()
+
+    # 3. Unsynced timers and fetch fails: fail closed without calling edit.
+    unsynced_fail_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="unsynced_paid_fail@example.com",
+        unique_id="unsynced_paid_fail@example.com",
+        data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        options={CONF_ENABLE_NATIVE_API: True},
+        entry_id="entry_paid_unsynced_fail",
+    )
+    unsynced_fail_entry.add_to_hass(hass)
+    fake_dolphin_cloud.clear_calls()
+    fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _login_ok())
+    fake_dolphin_cloud.set_error(
+        ENDPOINT_GET_SETTINGS,
+        (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+    )
+    fake_dolphin_cloud.set_error(ENDPOINT_GET_FIXED_TIMERS, (500, HTML_ERROR_BODY))
+    fake_dolphin_cloud.set_error(ENDPOINT_EDIT_FIXED_TIMER, _done_ok())
+    assert await hass.config_entries.async_setup(unsynced_fail_entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        coordinator = unsynced_fail_entry.runtime_data
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+
+        fake_dolphin_cloud.clear_calls()
+        with pytest.raises(HomeAssistantError, match="Failed to edit schedule"):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_EDIT_FIXED_SCHEDULE,
+                {
+                    ATTR_SCHEDULE_ID: "201",
+                    ATTR_BEGIN_TIME: "08:00",
+                    ATTR_END_TIME: "10:00",
+                    ATTR_DAYS: ["Tue"],
+                    ATTR_TEMPERATURE: 52,
+                    ATTR_TRIGGER_THRESHOLD: 2,
+                },
+                blocking=True,
+            )
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_FIXED_TIMERS)) == 1
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER) == []
+
+        # 4. Unsynced timers and fetch omits target schedule_id: fail closed.
+        fake_dolphin_cloud.clear_calls()
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS,
+            (200, json.dumps([_fixed_timer_dict("999")])),
+        )
+        with pytest.raises(HomeAssistantError, match="Failed to edit schedule"):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_EDIT_FIXED_SCHEDULE,
+                {
+                    ATTR_SCHEDULE_ID: "201",
+                    ATTR_BEGIN_TIME: "08:00",
+                    ATTR_END_TIME: "10:00",
+                    ATTR_DAYS: ["Tue"],
+                    ATTR_TEMPERATURE: 52,
+                    ATTR_TRIGGER_THRESHOLD: 2,
+                },
+                blocking=True,
+            )
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_GET_FIXED_TIMERS)) == 1
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_EDIT_FIXED_TIMER) == []
+    finally:
+        await hass.config_entries.async_unload(unsynced_fail_entry.entry_id)
         await hass.async_block_till_done()
