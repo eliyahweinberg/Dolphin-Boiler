@@ -1,0 +1,16 @@
+{
+  "pyright-diagnostics": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/pyright-hook.sh",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
