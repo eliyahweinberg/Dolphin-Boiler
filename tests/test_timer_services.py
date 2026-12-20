@@ -2083,3 +2083,184 @@ async def test_fixed_schedule_preserves_paid_fields_on_edit(
     finally:
         await hass.config_entries.async_unload(unsynced_fail_entry.entry_id)
         await hass.async_block_till_done()
+
+
+async def test_service_schema_rejects_unknown_extra_fields(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Strict service schemas reject misspelled or unexpected extra arguments."""
+    import voluptuous as vol
+
+    entry = await _setup_entry(hass, fake_dolphin_cloud, timers=[_timer_dict("101")])
+    try:
+        with pytest.raises(vol.Invalid):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_SCHEDULE,
+                {
+                    ATTR_TIME: "07:30",
+                    ATTR_DAYS: ["Sun"],
+                    ATTR_QUANTITY: 40,
+                    "typo_field": "oops",
+                },
+                blocking=True,
+            )
+        with pytest.raises(vol.Invalid):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_DELETE_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "101", "unexpected": True},
+                blocking=True,
+            )
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_service_default_device_prefers_native_enabled_entry(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Omitting device_name selects the sole native-enabled entry across accounts."""
+    entry_no_native = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_no_native_default",
+        username=TEST_USERNAME,
+        enable_native_api=False,
+    )
+    fake_dolphin_cloud.valid_credentials["second@example.com"] = TEST_PASSWORD
+    fake_dolphin_cloud.devices = make_devices_payload(
+        [
+            {
+                "deviceName": DEVICE_ID_SECONDARY,
+                "nickname": DEVICE_NICKNAME_SECONDARY,
+            }
+        ]
+    )
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_SECONDARY)
+    entry_native = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_native_default",
+        username="second@example.com",
+        enable_native_api=True,
+        timers=[_timer_dict("101")],
+    )
+    try:
+        fake_dolphin_cloud.set_error(ENDPOINT_DELETE_TIMER, _done_ok())
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_DELETE_SCHEDULE,
+            {ATTR_SCHEDULE_ID: "101"},
+            blocking=True,
+        )
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_DELETE_TIMER)) == 1
+    finally:
+        await hass.config_entries.async_unload(entry_native.entry_id)
+        await hass.config_entries.async_unload(entry_no_native.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_service_native_auth_error_triggers_reauth(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """DolphinNativeAuthError in set/edit/delete triggers HA reauth."""
+    from unittest.mock import patch
+
+    from homeassistant.config_entries import SOURCE_REAUTH
+
+    from custom_components.dolphin_boiler.API.dolphin_native import (
+        DolphinNativeAuthError,
+    )
+
+    entry = await _setup_entry(hass, fake_dolphin_cloud, timers=[_timer_dict("101")])
+    try:
+        coordinator: UpdateCoordinator = entry.runtime_data
+        assert coordinator.native_api is not None
+        with (
+            patch.object(
+                coordinator.native_api.timers,
+                "delete",
+                side_effect=DolphinNativeAuthError("expired"),
+            ),
+            pytest.raises(DolphinNativeAuthError),
+        ):
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_DELETE_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "101"},
+                blocking=True,
+            )
+        await hass.async_block_till_done()
+        assert len(list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_service_refreshes_schedules_for_offline_device(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Schedule CRUD calls async_refresh_device_schedules for offline devices."""
+    from unittest.mock import AsyncMock, patch
+
+    entry = await _setup_entry(hass, fake_dolphin_cloud, timers=[_timer_dict("101")])
+    try:
+        coordinator: UpdateCoordinator = entry.runtime_data
+        coordinator.data[DEVICE_ID_PRIMARY].online = False
+        fake_dolphin_cloud.set_error(ENDPOINT_DELETE_TIMER, _done_ok())
+        with patch.object(
+            coordinator,
+            "async_refresh_device_schedules",
+            new_callable=AsyncMock,
+        ) as mock_refresh:
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_DELETE_SCHEDULE,
+                {ATTR_SCHEDULE_ID: "101"},
+                blocking=True,
+            )
+        mock_refresh.assert_awaited_once_with(DEVICE_ID_PRIMARY)
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_service_explicit_device_name_prefers_native_enabled_entry(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Explicit device_name present on both entries prefers the native-enabled one."""
+    entry_no_native = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_no_native_same_dev",
+        username=TEST_USERNAME,
+        enable_native_api=False,
+    )
+    fake_dolphin_cloud.valid_credentials["second@example.com"] = TEST_PASSWORD
+    entry_native = await _setup_entry(
+        hass,
+        fake_dolphin_cloud,
+        entry_id="entry_native_same_dev",
+        username="second@example.com",
+        enable_native_api=True,
+        timers=[_timer_dict("101")],
+    )
+    try:
+        fake_dolphin_cloud.set_error(ENDPOINT_DELETE_TIMER, _done_ok())
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_DELETE_SCHEDULE,
+            {ATTR_SCHEDULE_ID: "101", ATTR_DEVICE_NAME: DEVICE_ID_PRIMARY},
+            blocking=True,
+        )
+        assert len(fake_dolphin_cloud.get_calls(ENDPOINT_DELETE_TIMER)) == 1
+    finally:
+        await hass.config_entries.async_unload(entry_native.entry_id)
+        await hass.config_entries.async_unload(entry_no_native.entry_id)
+        await hass.async_block_till_done()

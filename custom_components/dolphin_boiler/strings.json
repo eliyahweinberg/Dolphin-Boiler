@@ -66,6 +66,9 @@
     "binary_sensor": {
       "cloud_connection": {
         "name": "Cloud connection"
+      },
+      "ha_cloud_connection": {
+        "name": "Dolphin Cloud connection"
       }
     },
     "sensor": {
@@ -252,6 +255,7 @@
       }
     },
     "error": {
+      "cannot_connect": "Could not connect to Dolphin native mobile API. Try again in a moment.",
       "native_auth": "Native mobile API login failed. Verify your account credentials.",
       "schedule_label_required": "Enter a label name.",
       "days_required": "Select at least one day or enable Run once.",
@@ -267,6 +271,7 @@
     },
     "abort": {
       "native_api_unavailable": "Native mobile API is not available for this Dolphin entry.",
+      "reauth_required": "Dolphin native mobile API rejected your credentials. Please re-authenticate the integration.",
       "no_schedules": "No schedules are currently configured on this Dolphin account.",
       "schedule_not_found": "The selected schedule could not be found.",
       "schedule_mode_changed": "The device's schedule mode changed. Please reopen the form and try again.",

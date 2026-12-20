@@ -76,6 +76,10 @@ from custom_components.dolphin_boiler.schedules.formatting import (
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
     API_ENDPOINTS,
+    DEVICE_ID_PRIMARY,
+    DEVICE_ID_SECONDARY,
+    DEVICE_NICKNAME_PRIMARY,
+    DEVICE_NICKNAME_SECONDARY,
     HTML_ERROR_BODY,
     TEST_PASSWORD,
     TEST_USERNAME,
@@ -1372,7 +1376,7 @@ class TestOptionsFlow:
             (True, False),
         ],
     )
-    async def test_options_flow_native_auth_failure_preserves_both_toggles(
+    async def test_options_flow_label_toggle_skips_native_login(
         self,
         hass: HomeAssistant,
         fake_dolphin_cloud: FakeDolphinCloud,
@@ -1391,24 +1395,150 @@ class TestOptionsFlow:
         )
         entry.add_to_hass(hass)
         fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_failed())
+        fake_dolphin_cloud.clear_calls()
 
         init_result = await hass.config_entries.options.async_init(entry.entry_id)
-        failed = await hass.config_entries.options.async_configure(
-            init_result["flow_id"],
-            user_input={
+        with patch.object(
+            hass.config_entries, "async_reload", new_callable=AsyncMock
+        ):
+            result = await hass.config_entries.options.async_configure(
+                init_result["flow_id"],
+                user_input={
+                    CONF_ENABLE_NATIVE_API: True,
+                    CONF_ENABLE_SCHEDULE_LABEL: submitted_label,
+                },
+            )
+
+        assert fake_dolphin_cloud.get_calls(ENDPOINT_LOGIN) == []
+        if submitted_label:
+            assert result.get("type") is FlowResultType.FORM
+            assert result.get("step_id") == "schedule_label"
+        else:
+            assert result.get("type") is FlowResultType.CREATE_ENTRY
+            assert result.get("data") == {
                 CONF_ENABLE_NATIVE_API: True,
-                CONF_ENABLE_SCHEDULE_LABEL: submitted_label,
+                CONF_ENABLE_SCHEDULE_LABEL: False,
+            }
+
+    async def test_options_flow_native_connection_error_shows_cannot_connect(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: False},
+        )
+        entry.add_to_hass(hass)
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, (500, HTML_ERROR_BODY))
+
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={CONF_ENABLE_NATIVE_API: True},
+        )
+        assert result.get("type") is FlowResultType.FORM
+        assert result.get("step_id") == "settings"
+        assert result.get("errors") == {"base": "cannot_connect"}
+
+    async def test_options_flow_add_allows_online_sibling_when_one_boiler_offline(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        entry, coordinator, _native = _setup_loaded_entry(
+            hass,
+            devices={
+                DEVICE_ID_PRIMARY: (DEVICE_NICKNAME_PRIMARY, {}),
+                DEVICE_ID_SECONDARY: (DEVICE_NICKNAME_SECONDARY, {}),
             },
         )
+        coordinator.settings_synced.discard(DEVICE_ID_SECONDARY)
+        coordinator.data[DEVICE_ID_SECONDARY].online = False
 
-        assert failed.get("type") is FlowResultType.FORM
-        assert failed.get("step_id") == "settings"
-        assert failed.get("errors") == {"base": "native_auth"}
-        assert failed.get("data_schema") is not None
-        assert _schema_defaults(failed.get("data_schema")) == {
-            CONF_ENABLE_NATIVE_API: True,
-            CONF_ENABLE_SCHEDULE_LABEL: submitted_label,
-        }
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        assert add_form.get("type") is FlowResultType.FORM
+        assert add_form.get("step_id") == "add_schedule"
+
+    async def test_options_flow_native_auth_error_aborts_reauth_required(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        from homeassistant.config_entries import SOURCE_REAUTH
+
+        from custom_components.dolphin_boiler.API.dolphin_native import (
+            DolphinNativeAuthError,
+        )
+
+        entry, _coordinator, native = _setup_loaded_entry(
+            hass,
+            devices={DEVICE_ID_PRIMARY: (DEVICE_NICKNAME_PRIMARY, {})},
+        )
+        assert native is not None
+        native.timers.set = AsyncMock(side_effect=DolphinNativeAuthError("expired"))
+
+        init_result = await hass.config_entries.options.async_init(entry.entry_id)
+        add_form = await hass.config_entries.options.async_configure(
+            init_result["flow_id"],
+            user_input={"next_step_id": "add_schedule"},
+        )
+        aborted = await hass.config_entries.options.async_configure(
+            add_form["flow_id"],
+            user_input={
+                ATTR_TIME: "07:30",
+                ATTR_DAYS: ["Sun"],
+                ATTR_IS_ONCE: False,
+                ATTR_QUANTITY: 40,
+            },
+        )
+        assert aborted.get("type") is FlowResultType.ABORT
+        assert aborted.get("reason") == "reauth_required"
+        await hass.async_block_till_done()
+        assert len(list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
+
+    async def test_reconfigure_account_switch_cleans_old_device_links(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        from homeassistant.helpers import device_registry as dr
+
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+        )
+        entry.add_to_hass(hass)
+        dev_reg = dr.async_get(hass)
+        old_device = dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, "OLD_BOILER")},
+            name="Old Boiler",
+        )
+        fake_dolphin_cloud.valid_credentials["other@example.com"] = "new-pass"
+
+        flow = await entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            flow["flow_id"],
+            user_input={
+                CONF_USERNAME: "other@example.com",
+                CONF_PASSWORD: "new-pass",
+            },
+        )
+        await hass.async_block_till_done()
+        assert result.get("type") is FlowResultType.ABORT
+        assert result.get("reason") == "reconfigure_successful"
+        updated = dev_reg.async_get(old_device.id)
+        assert updated is None or entry.entry_id not in updated.config_entries
 
 
 def _setup_loaded_entry(
@@ -3742,8 +3872,13 @@ def test_strings_and_english_translations_in_sync() -> None:
         "edit_schedule",
         "delete_schedule",
     }
+    assert set(strings_data["entity"]["binary_sensor"].keys()) == {
+        "cloud_connection",
+        "ha_cloud_connection",
+    }
     assert set(options["error"].keys()) == {
         "native_auth",
+        "cannot_connect",
         "schedule_label_required",
         "days_required",
         "invalid_time",
@@ -3764,6 +3899,7 @@ def test_strings_and_english_translations_in_sync() -> None:
         "schedule_added",
         "schedule_updated",
         "schedule_deleted",
+        "reauth_required",
     }
     for step_id in ("add_fixed_schedule", "edit_fixed_schedule_details"):
         step_strings = options["step"][step_id]

@@ -531,7 +531,7 @@ class TestAuthAndDeviceDiscovery:
         assert primary_device.temperature == 49.0
         assert primary_device.energy == 11.0
 
-    async def test_update_empty_dict_preserves_last_known_state(
+    async def test_update_empty_dict_raises_and_marks_offline_without_recovery(
         self,
         fake_dolphin_cloud: FakeDolphinCloud,
         client_session: aiohttp.ClientSession,
@@ -555,9 +555,10 @@ class TestAuthAndDeviceDiscovery:
         fake_dolphin_cloud.set_error(
             API_ENDPOINTS["get_main_screen_data"], (200, "{}")
         )
-        second_map = await client.update(user)
+        with pytest.raises(DolphinResponseError, match="Empty or unexpected"):
+            await client.update(user)
 
-        assert second_map[DEVICE_ID_PRIMARY] is device
+        # Last known fields remain intact on the cached Device.
         assert device.power is True
         assert device.energy == 11.4
         assert device.temperature == 48.0
@@ -565,6 +566,36 @@ class TestAuthAndDeviceDiscovery:
         assert device.shabbat is True
         assert device.fixedTemperature is False
         assert device.estimatedTargetTime == DEFAULT_ESTIMATED_TARGET_TIME
+
+        # Multi-boiler: {} keeps the failing boiler offline instead of flipping online.
+        fake_dolphin_cloud.devices = make_multi_devices_payload()
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_SECONDARY, **make_main_screen_data()
+        )
+        fake_dolphin_cloud.clear_error(API_ENDPOINTS["get_main_screen_data"])
+        multi_user = _authenticated_user(devices=make_multi_devices_payload())
+        devices = await client.update(multi_user)
+        assert devices[DEVICE_ID_SECONDARY].online is True
+
+        def _empty_for_secondary(
+            _method: str, _path: str, payload: dict[str, Any] | None
+        ) -> tuple[int, str]:
+            if payload and payload.get("deviceName") == DEVICE_ID_SECONDARY:
+                return (200, "{}")
+            return (
+                200,
+                json.dumps(fake_dolphin_cloud.device_states[DEVICE_ID_PRIMARY]),
+            )
+
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"], _empty_for_secondary
+        )
+        await client.update(multi_user)
+        assert devices[DEVICE_ID_PRIMARY].online is True
+        assert devices[DEVICE_ID_SECONDARY].online is False
+        # Repeated {} keeps it offline.
+        await client.update(multi_user)
+        assert devices[DEVICE_ID_SECONDARY].online is False
 
     async def test_update_empty_body_single_device_raises_response_error(
         self,

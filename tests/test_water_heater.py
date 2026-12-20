@@ -473,7 +473,30 @@ async def test_water_heater_set_temperature_branches(
     assert exc_info.value.translation_key == "command_failed"
     assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["set_fixed_temperature"]) == []
 
-    # 4. Target < current (42) -> clamps targetTemperature to current without API call.
+    # 4. Target < current (42) while fixedTemperature=True lowers fixed temp setpoint.
+    fake_dolphin_cloud.clear_calls()
+    await hass.services.async_call(
+        WATER_HEATER_DOMAIN,
+        SERVICE_SET_TEMPERATURE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: 30},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+    fixed_calls = fake_dolphin_cloud.get_calls(
+        API_ENDPOINTS["set_fixed_temperature"]
+    )
+    assert len(fixed_calls) == 1
+    assert fixed_calls[0].data is not None
+    assert fixed_calls[0].data["temperature"] == 30.0
+    assert coordinator.data[DEVICE_ID_PRIMARY].targetTemperature == 30.0
+
+    # 5. Target < current (42) while fixedTemperature=False logs warning, no mutation.
+    fake_dolphin_cloud.set_device_state(
+        DEVICE_ID_PRIMARY, fixedTemperature="OFF", targetTemperature=55
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
     fake_dolphin_cloud.clear_calls()
     await hass.services.async_call(
         WATER_HEATER_DOMAIN,
@@ -482,7 +505,8 @@ async def test_water_heater_set_temperature_branches(
         blocking=True,
     )
     assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
-    assert coordinator.data[DEVICE_ID_PRIMARY].targetTemperature == 42
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["set_fixed_temperature"]) == []
+    assert coordinator.data[DEVICE_ID_PRIMARY].targetTemperature == 55.0
 
 
 async def test_water_heater_set_temperature_raises_when_fixed_temp_fails(
@@ -547,3 +571,57 @@ async def test_water_heater_missing_data_and_noop_guards(
 def cast_none() -> Any:
     """Return None typed as Any for coordinator.data edge-case tests."""
     return None
+
+
+async def test_water_heater_set_temperature_rounding_clamping_and_mode(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """set_temperature rounds °F floats, clamps range, honors mode, clears drop."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    entity = DolphinWaterHeater(coordinator=coordinator, device=DEVICE_ID_PRIMARY)
+    entity.hass = hass
+    entity.entity_id = ENTITY_ID
+
+    # Float °F -> °C rounding (52.777 -> 53.0) and clears active drop.
+    coordinator.set_active_drop(DEVICE_ID_PRIMARY, 3, 50)
+    fake_dolphin_cloud.clear_calls()
+    await entity.async_set_temperature(**{ATTR_TEMPERATURE: 52.777})
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 1
+    assert on_calls[0].data is not None
+    assert on_calls[0].data["temperature"] == 53.0
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+
+    # Clamps above MAX_TEMP (90 -> 71).
+    fake_dolphin_cloud.clear_calls()
+    await entity.async_set_temperature(**{ATTR_TEMPERATURE: 90})
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 1
+    assert on_calls[0].data is not None
+    assert on_calls[0].data["temperature"] == float(MAX_TEMP)
+
+    # Clamps below MIN_TEMP (10 -> 20) in fixed temp mode.
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, fixedTemperature="ON")
+    await coordinator.async_refresh()
+    fake_dolphin_cloud.clear_calls()
+    await entity.async_set_temperature(**{ATTR_TEMPERATURE: 10})
+    fixed_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["set_fixed_temperature"])
+    assert len(fixed_calls) == 1
+    assert fixed_calls[0].data is not None
+    assert fixed_calls[0].data["temperature"] == float(MIN_TEMP)
+
+    # Passing operation_mode=STATE_OFF turns boiler off instead of heating.
+    fake_dolphin_cloud.clear_calls()
+    await entity.async_set_temperature(
+        **{ATTR_TEMPERATURE: 60, ATTR_OPERATION_MODE: STATE_OFF}
+    )
+    assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"])) == 1
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+
+    # Invalid operation_mode raises ServiceValidationError.
+    with pytest.raises(ServiceValidationError):
+        await entity.async_set_temperature(
+            **{ATTR_TEMPERATURE: 60, ATTR_OPERATION_MODE: "bogus"}
+        )

@@ -170,21 +170,15 @@ class Dolphin:
                     METH_POST,
                     payload,
                 )
-                if not isinstance(response_data, dict):
+                if not isinstance(response_data, dict) or not response_data:
                     raise DolphinResponseError(
-                        f"Failed to fetch data for device {device_name}"
+                        f"Empty or unexpected device data for {device_name}"
                     )
             except DolphinResponseError as err:
                 errors[device_name] = err
                 continue
 
             errors.pop(device_name, None)
-
-            if response_data == {}:
-                _LOGGER.debug(
-                    "No data received for device %s, keeping last known state",
-                    device_name,
-                )
 
             if device_name not in self._device:
                 self._device[device_name] = Device(response_data)

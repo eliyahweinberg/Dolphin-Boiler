@@ -11,7 +11,12 @@ from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorStateClass,
 )
-from homeassistant.const import STATE_UNAVAILABLE, Platform, UnitOfElectricCurrent
+from homeassistant.const import (
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    Platform,
+    UnitOfElectricCurrent,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -156,6 +161,22 @@ async def test_sensor_updates_value_and_handles_unavailability(
     state = hass.states.get(ENTITY_ID)
     assert state is not None
     assert state.state == "12.75"
+
+    # Missing/invalid energy reports unknown rather than 0.0.
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Energy=None)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.state == STATE_UNKNOWN
+
+    # Real 0 energy reports 0.0.
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Energy=0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.state == "0.0"
 
     # Coordinator failure marks sensor unavailable.
     fake_dolphin_cloud.set_error(

@@ -260,14 +260,34 @@ class TestShowerPortionTable:
             ((1, 38.0), (2, 44.0), (3, 40.0), (4, 50.0))
         )
         assert non_asc is not None
-        assert non_asc.calculate(41) == 1.5
-        assert non_asc.calculate(45) == 3.5
+        assert non_asc.calculate(41) == 2
+        assert non_asc.calculate(45) == 3.2
 
         strictly_desc = build_shower_portion_table(((1, 50.0), (2, 44.0)))
         assert strictly_desc is not None
         assert strictly_desc.segments == ()
+        assert strictly_desc.max_temp == 50.0
         assert strictly_desc.calculate(40) == 0
-        assert strictly_desc.calculate(45) == 2
+        assert strictly_desc.calculate(45) == 0
+        assert strictly_desc.calculate(50) == 2
+
+    def test_base_temp_scales_by_drop_step(self) -> None:
+        table = build_shower_portion_table(((2, 40.0), (4, 52.0)))
+        assert table is not None
+        # drop_step=2, temp_per_drop=6 -> base_temp = 40 - 2*6 = 28.0
+        assert table.min_temp == 28.0
+        assert table.calculate(34) == 1
+        assert table.calculate(46) == 3
+
+    def test_lookup_maps_bounded_on_extreme_inputs(self) -> None:
+        table = build_shower_portion_table(((1, -200.0), (500, 500.0)))
+        assert table is not None
+        assert min(table.degrees_to_showers) >= -50
+        assert max(table.degrees_to_showers) <= 120
+        assert len(table.showers_to_degrees) <= 1001
+        assert table.get_showers(200) is not None
+        assert table.get_degrees(250) is not None
+        assert table.get_degrees(500) == 500
 
     @pytest.mark.parametrize(
         "temp", [None, True, False, float("nan"), math.inf, -math.inf]
@@ -364,8 +384,8 @@ class TestBidirectionalLookupMaps:
         desc = build_shower_portion_table(((1, 50.0), (2, 44.0)))
         assert desc is not None
         assert desc.get_degrees(0) == 50
-        assert desc.get_degrees(1) == 44
-        assert desc.get_degrees(2) == 44
+        assert desc.get_degrees(1) == 50
+        assert desc.get_degrees(2) == 50
 
     def test_degrees_to_showers_extends_above_max_temp(self) -> None:
         table = build_shower_portion_table(

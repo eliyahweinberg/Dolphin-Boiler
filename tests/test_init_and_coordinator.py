@@ -32,7 +32,11 @@ from pytest_homeassistant_custom_component.common import (
 )
 from syrupy.assertion import SnapshotAssertion
 
-from custom_components.dolphin_boiler import async_setup_entry, async_unload_entry
+from custom_components.dolphin_boiler import (
+    async_migrate_entry,
+    async_setup_entry,
+    async_unload_entry,
+)
 from custom_components.dolphin_boiler.API.dolphin import Dolphin
 from custom_components.dolphin_boiler.API.dolphin_native import (
     ENDPOINT_GET_FIXED_TIMERS,
@@ -74,7 +78,10 @@ from custom_components.dolphin_boiler.const import (
     SERVICE_SET_SCHEDULE,
     UPDATE_INTERVAL,
 )
-from custom_components.dolphin_boiler.coordinator import UpdateCoordinator
+from custom_components.dolphin_boiler.coordinator import (
+    UpdateCoordinator,
+    extract_entry_credentials,
+)
 from custom_components.dolphin_boiler.outage import get_outage_tracker
 from tests.conftest import FakeDolphinCloud
 from tests.fixtures.api_responses import (
@@ -1919,16 +1926,29 @@ class TestUpdateCoordinator:
         await hass.async_block_till_done()
         assert notification_id not in notifications
 
-        # At >= 2 minutes: persistent notification is created.
+        # At >= 2 minutes: persistent notification is created once with entry title.
         freezer.tick(UPDATE_INTERVAL)
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
         assert notification_id in notifications
-        assert notifications[notification_id]["title"] == "Dolphin unavailable"
+        assert (
+            notifications[notification_id]["title"]
+            == f"Dolphin unavailable ({TEST_USERNAME})"
+        )
         assert (
             "Unable to reach Dolphin cloud since"
             in notifications[notification_id]["message"]
         )
+
+        # Repeated poll failures do NOT re-create / spam the notification.
+        with patch(
+            "custom_components.dolphin_boiler.outage.persistent_notification"
+            ".async_create"
+        ) as mock_create:
+            freezer.tick(UPDATE_INTERVAL)
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+            mock_create.assert_not_called()
 
         # Cloud recovers: notification is dismissed.
         fake_dolphin_cloud.clear_error(API_ENDPOINTS["get_main_screen_data"])
@@ -2256,7 +2276,9 @@ class TestUpdateCoordinator:
         assert guest_state.state == STATE_UNAVAILABLE
         assert guest_switch.state == STATE_UNAVAILABLE
         assert guest_sensor.state == STATE_UNAVAILABLE
-        assert guest_conn.state == "on"
+        assert guest_conn.state == "off"
+        primary_conn = hass.states.get("binary_sensor.master_boiler_cloud_connection")
+        assert primary_conn is not None and primary_conn.state == "on"
 
         # Restore secondary boiler -> comes back available.
         fake_dolphin_cloud.set_device_state(
@@ -2484,3 +2506,306 @@ class TestUpdateCoordinator:
             len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["get_main_screen_data"]))
             == 2
         )
+
+    async def test_outage_tracker_clears_on_auth_failure_and_unload(
+        self,
+        hass: HomeAssistant,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+        freezer: FrozenDateTimeFactory,
+    ) -> None:
+        """Auth failure and entry unload both dismiss active outage notifications."""
+        notifications = _track_persistent_notifications(hass)
+        notification_id = f"{DOMAIN}_{mock_config_entry.entry_id}_offline"
+        tracker = get_outage_tracker(hass)
+        mock_config_entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        tracker.mark_down(
+            mock_config_entry.entry_id,
+            TimeoutError("down"),
+            title=mock_config_entry.title,
+        )
+        freezer.tick(OFFLINE_NOTIFY_AFTER)
+        tracker.mark_down(
+            mock_config_entry.entry_id,
+            TimeoutError("still down"),
+            title=mock_config_entry.title,
+        )
+        assert notification_id in notifications
+
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert notification_id not in notifications
+
+        # Auth failure during setup also clears active outage notification.
+        tracker.mark_down(
+            mock_config_entry.entry_id,
+            TimeoutError("down"),
+            title=mock_config_entry.title,
+        )
+        freezer.tick(OFFLINE_NOTIFY_AFTER)
+        tracker.mark_down(
+            mock_config_entry.entry_id,
+            TimeoutError("still down"),
+            title=mock_config_entry.title,
+        )
+        assert notification_id in notifications
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_api_key"], (200, AUTH_FAILED_BODY)
+        )
+        with pytest.raises(ConfigEntryAuthFailed):
+            await async_setup_entry(hass, mock_config_entry)
+        assert notification_id not in notifications
+
+    async def test_async_migrate_entry_normalizes_unique_id_and_handles_duplicates(
+        self,
+        hass: HomeAssistant,
+    ) -> None:
+        """async_migrate_entry normalizes legacy unique_id and skips collisions."""
+        legacy = MockConfigEntry(
+            domain=DOMAIN,
+            title="Legacy",
+            unique_id=None,
+            minor_version=1,
+            data={CONF_USERNAME: "  User@Example.COM ", CONF_PASSWORD: TEST_PASSWORD},
+            entry_id="legacy_entry",
+        )
+        legacy.add_to_hass(hass)
+        assert await async_migrate_entry(hass, legacy) is True
+        assert legacy.unique_id == "user@example.com"
+        assert legacy.minor_version == 2
+
+        duplicate = MockConfigEntry(
+            domain=DOMAIN,
+            title="Duplicate",
+            unique_id="old-id",
+            minor_version=1,
+            data={CONF_USERNAME: "user@example.com", CONF_PASSWORD: TEST_PASSWORD},
+            entry_id="dup_entry",
+        )
+        duplicate.add_to_hass(hass)
+        assert await async_migrate_entry(hass, duplicate) is True
+        assert duplicate.unique_id == "old-id"
+        assert duplicate.minor_version == 2
+
+    async def test_remove_stale_timer_entities_cleans_removed_devices(
+        self,
+        hass: HomeAssistant,
+        entity_registry: er.EntityRegistry,
+        mock_config_entry: MockConfigEntry,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Disabling native API removes orphaned timer switches of removed boilers."""
+        mock_config_entry.add_to_hass(hass)
+        orphan_id = f"{Platform.SWITCH}.removed_boiler{SCHEDULE_UNIQUE_ID_MARKER}99"
+        orphan_mode = (
+            f"{Platform.SWITCH}.removed_boiler{FIXED_TEMP_SCHEDULE_MODE_SUFFIX}"
+        )
+        orphan_entry = entity_registry.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            orphan_id,
+            config_entry=mock_config_entry,
+        )
+        orphan_mode_entry = entity_registry.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            orphan_mode,
+            config_entry=mock_config_entry,
+        )
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert entity_registry.async_get(orphan_entry.entity_id) is None
+        assert entity_registry.async_get(orphan_mode_entry.entity_id) is None
+
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_coordinator_invalidates_timers_synced_on_mode_flip(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Flipping isFixedTemperatureEnabled invalidates timers_synced."""
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_mode_flip",
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator: UpdateCoordinator = entry.runtime_data
+        assert DEVICE_ID_PRIMARY in coordinator.timers_synced
+
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS, (500, HTML_ERROR_BODY)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_coordinator_async_refresh_device_schedules_offline_device(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """async_refresh_device_schedules refreshes native schedules even offline."""
+        fake_dolphin_cloud.devices = make_multi_devices_payload()
+        fake_dolphin_cloud.set_device_state(
+            DEVICE_ID_SECONDARY, **make_main_screen_data()
+        )
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_offline_schedule_refresh",
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        del fake_dolphin_cloud.device_states[DEVICE_ID_SECONDARY]
+        coordinator: UpdateCoordinator = entry.runtime_data
+        fake_dolphin_cloud.clear_calls()
+        await coordinator.async_refresh_device_schedules(DEVICE_ID_SECONDARY)
+        await hass.async_block_till_done()
+
+        settings_calls = fake_dolphin_cloud.get_calls(ENDPOINT_GET_SETTINGS)
+        timer_calls = fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)
+        assert any(
+            c.data and c.data["deviceName"] == DEVICE_ID_SECONDARY
+            for c in settings_calls
+        )
+        assert any(
+            c.data and c.data["deviceName"] == DEVICE_ID_SECONDARY
+            for c in timer_calls
+        )
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    def test_extract_entry_credentials_strips_username(self) -> None:
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_USERNAME: "  user@example.com  ", CONF_PASSWORD: "pw"},
+        )
+        assert extract_entry_credentials(entry) == ("user@example.com", "pw")
+
+    async def test_async_refresh_device_schedules_when_sole_boiler_offline(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Sole-boiler outage (last_update_success=False) still refreshes schedules."""
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_sole_boiler_offline_refresh",
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator: UpdateCoordinator = entry.runtime_data
+        fake_dolphin_cloud.set_error(
+            API_ENDPOINTS["get_main_screen_data"],
+            (200, json.dumps({"Error": "wifi_timeout"})),
+        )
+        fake_dolphin_cloud.clear_calls()
+        await coordinator.async_refresh_device_schedules(DEVICE_ID_PRIMARY)
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is False
+        assert coordinator.data[DEVICE_ID_PRIMARY].online is True
+        assert any(
+            c.data and c.data["deviceName"] == DEVICE_ID_PRIMARY
+            for c in fake_dolphin_cloud.get_calls(ENDPOINT_GET_SETTINGS)
+        )
+        assert any(
+            c.data and c.data["deviceName"] == DEVICE_ID_PRIMARY
+            for c in fake_dolphin_cloud.get_calls(ENDPOINT_GET_TIMERS)
+        )
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_mode_flip_after_optimistic_toggle_discards_timers_synced(
+        self,
+        hass: HomeAssistant,
+        fake_dolphin_cloud: FakeDolphinCloud,
+    ) -> None:
+        """Optimistic mode toggle still discards timers_synced on timer fetch error."""
+        fake_dolphin_cloud.set_error(ENDPOINT_LOGIN, _native_login_ok())
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "0"})),
+        )
+        fake_dolphin_cloud.set_error(ENDPOINT_GET_TIMERS, (200, json.dumps([])))
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            title=TEST_USERNAME,
+            unique_id=TEST_USERNAME.lower(),
+            data={CONF_USERNAME: TEST_USERNAME, CONF_PASSWORD: TEST_PASSWORD},
+            options={CONF_ENABLE_NATIVE_API: True},
+            entry_id="dolphin_optimistic_mode_flip",
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator: UpdateCoordinator = entry.runtime_data
+        assert DEVICE_ID_PRIMARY in coordinator.timers_synced
+
+        # Simulate optimistic mutation before get_settings returns the new mode.
+        coordinator.data[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled = True
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_SETTINGS,
+            (200, json.dumps({"isFixedTemperatureEnabled": "1"})),
+        )
+        fake_dolphin_cloud.set_error(
+            ENDPOINT_GET_FIXED_TIMERS, (500, HTML_ERROR_BODY)
+        )
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert DEVICE_ID_PRIMARY not in coordinator.timers_synced
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

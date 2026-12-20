@@ -425,11 +425,10 @@ async def test_drop_switch_preset_behavior(
             for r in caplog.records
         )
 
-        # Current temp equals drop2 (44°C == 44°C) -> also bounces OFF with DEBUG log.
+        # Current temp equals drop2 (44°C == 44°C) -> now turns ON (matches WH).
         fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Temperature=44)
         await coordinator.async_refresh()
         await hass.async_block_till_done()
-        caplog.clear()
         await hass.services.async_call(
             SWITCH_DOMAIN,
             SERVICE_TURN_ON,
@@ -437,12 +436,12 @@ async def test_drop_switch_preset_behavior(
             blocking=True,
         )
         await hass.async_block_till_done()
-        assert hass.states.get(drop_entity_id(2)).state == STATE_OFF  # type: ignore[union-attr]
-        assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
-        assert any(
-            r.levelno == logging.DEBUG and "Skipping drop switch 2" in r.message
-            for r in caplog.records
-        )
+        assert hass.states.get(drop_entity_id(2)).state == STATE_ON  # type: ignore[union-attr]
+        assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])) == 1
+        fake_dolphin_cloud.clear_calls()
+        fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Power="OFF")
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
 
     # Restore baseline water temperature (42°C).
     fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, Temperature=42)
@@ -677,8 +676,9 @@ async def test_switch_missing_data_and_edge_guards(
         coordinator, "async_refresh", AsyncMock(return_value=None)
     )
 
-    # FixedTemperature with targetTemperature=None -> warns and returns early.
+    # FixedTemperature with both targetTemperature and last_target None -> warns.
     coordinator.data[DEVICE_ID_PRIMARY]._targetTemperature = None
+    coordinator.data[DEVICE_ID_PRIMARY].last_target = None
     with caplog.at_level(logging.WARNING):
         await fixed.async_turn_on()
     assert "has no target temperature yet" in caplog.text
@@ -2379,3 +2379,149 @@ async def test_drop_switch_parses_string_temps_and_ignores_malformed_entries(
     assert len(on_calls) == 1
     assert on_calls[0].data is not None
     assert on_calls[0].data["temperature"] == 50.0
+
+
+async def test_fixed_temperature_uses_last_target_and_clears_drop(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """FixedTemperature falls back to last_target and clears active drop."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    device = coordinator.data[DEVICE_ID_PRIMARY]
+    device._targetTemperature = None
+    device.last_target = 58.0
+    coordinator.set_active_drop(DEVICE_ID_PRIMARY, 3, 50)
+    fake_dolphin_cloud.clear_calls()
+
+    await hass.services.async_call(
+        SWITCH_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: FIXED_TEMP_ENTITY_ID},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["set_fixed_temperature"])
+    assert len(calls) == 1
+    assert calls[0].data is not None
+    assert calls[0].data["temperature"] == 58.0
+    assert coordinator.get_active_drop(DEVICE_ID_PRIMARY) is None
+
+
+async def test_timer_switches_handle_native_auth_error_and_mode_mismatch(
+    hass: HomeAssistant,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Native auth errors trigger reauth and mismatched-mode timers go unavailable."""
+    from homeassistant.config_entries import SOURCE_REAUTH
+
+    from custom_components.dolphin_boiler.API.dolphin_native import (
+        DolphinNativeAuthError,
+    )
+
+    entry = await _setup_native_entry(
+        hass,
+        fake_dolphin_cloud,
+        [_timer_payload("101")],
+        settings={"isFixedTemperatureEnabled": "0"},
+    )
+    try:
+        coordinator: UpdateCoordinator = entry.runtime_data
+        mode_switch = FixedTemperatureScheduleModeSwitch(
+            coordinator=coordinator, device=DEVICE_ID_PRIMARY
+        )
+        timer_switch = TimerSwitch(
+            coordinator=coordinator, device=DEVICE_ID_PRIMARY, timer_id="101"
+        )
+        assert timer_switch.available is True
+
+        # Mode mismatch marks regular TimerSwitch unavailable even with cached timer.
+        coordinator.data[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled = True
+        assert timer_switch.available is False
+        coordinator.data[DEVICE_ID_PRIMARY].is_fixed_temperature_enabled = False
+
+        assert coordinator.native_api is not None
+        with (
+            patch.object(
+                coordinator.native_api,
+                "enable_fixed_temperature",
+                side_effect=DolphinNativeAuthError("expired"),
+            ),
+            pytest.raises(DolphinNativeAuthError),
+        ):
+            await mode_switch._async_set_mode(True)
+        await hass.async_block_till_done()
+        assert len(list(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))) == 1
+
+        with (
+            patch.object(
+                coordinator.native_api.timers,
+                "enable",
+                side_effect=DolphinNativeAuthError("expired"),
+            ),
+            pytest.raises(DolphinNativeAuthError),
+        ):
+            await timer_switch._async_set_active(True)
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_timer_entity_sync_prunes_delayed_device_and_handles_add_race(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    init_integration: MockConfigEntry,
+) -> None:
+    """TimerEntitySync prunes delayed devices and marks pending entities removed."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    stale_uid = _timer_unique_id("999")
+    stale_entry = entity_registry.async_get_or_create(
+        Platform.SWITCH,
+        DOMAIN,
+        stale_uid,
+        config_entry=init_integration,
+    )
+
+    coordinator.timers_synced.clear()
+    _added, add_entities = make_add_entities_collector()
+    sync_helper = TimerEntitySync(
+        hass,
+        coordinator,
+        entity_registry,
+        add_entities,
+        {},
+    )
+    # Device not yet synced -> stale entry untouched.
+    sync_helper.sync()
+    assert entity_registry.async_get(stale_entry.entity_id) is not None
+
+    # Device finishes syncing -> stale entry pruned.
+    coordinator.timers_synced.add(DEVICE_ID_PRIMARY)
+    sync_helper.sync()
+    assert entity_registry.async_get(stale_entry.entity_id) is None
+
+    # Async add/remove race: remove before async_added_to_hass sets _removed=True.
+    pending = TimerSwitch(
+        coordinator=coordinator, device=DEVICE_ID_PRIMARY, timer_id="777"
+    )
+    sync_helper._timer_entities[("regular", DEVICE_ID_PRIMARY, "777")] = pending
+    assert pending.hass is None
+    sync_helper.sync()
+    assert pending._removed is True
+
+    # Calling async_added_to_hass on the removed entity cleans it up without labeling.
+    pending.hass = hass
+    pending.entity_id = "switch.pending_timer_777"
+    pending_entry = entity_registry.async_get_or_create(
+        Platform.SWITCH,
+        DOMAIN,
+        _timer_unique_id("777"),
+        config_entry=init_integration,
+    )
+    pending.entity_id = pending_entry.entity_id
+    with patch(
+        "homeassistant.helpers.entity.Entity.async_added_to_hass",
+        new_callable=AsyncMock,
+    ):
+        await pending.async_added_to_hass()
+    assert entity_registry.async_get(pending_entry.entity_id) is None

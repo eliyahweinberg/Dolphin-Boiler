@@ -5,7 +5,12 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..const import API_AUTH_FAILED, MIN_TEMP, MIN_TRIGGER_THRESHOLD, SHOWER_TEMP_KEY
+from ..const import (
+    API_AUTH_FAILED,
+    MIN_TRIGGER_THRESHOLD,
+    SHOWER_DROP_KEY,
+    SHOWER_TEMP_KEY,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -183,9 +188,10 @@ class Device:
     def __init__(self, data: dict[str, Any] | None = None) -> None:
         self.online: bool = True
         self.power: bool = False
-        self._energy: float = 0
+        self._energy: float | None = None
         self._temperature: float | None = None
         self._targetTemperature: float | None = None
+        self.last_target: float | None = None
         self.showerTemperature: list[dict[str, Any]] | None = None
         self.shabbat: bool = False
         self.fixedTemperature: bool = False
@@ -197,14 +203,13 @@ class Device:
             self.update_from_dict(data)
 
     @property
-    def energy(self) -> float:
+    def energy(self) -> float | None:
         """Return device energy consumption."""
         return self._energy
 
     @energy.setter
     def energy(self, value: Any) -> None:
-        parsed = _to_float(value)
-        self._energy = parsed if parsed is not None else 0
+        self._energy = _to_float(value)
 
     @property
     def temperature(self) -> float | None:
@@ -224,23 +229,40 @@ class Device:
     @targetTemperature.setter
     def targetTemperature(self, value: Any) -> None:
         parsed = _to_float(value)
-        self._targetTemperature = (
-            parsed if parsed is not None and parsed > 0 else MIN_TEMP
-        )
+        if parsed is not None and parsed > 0:
+            self._targetTemperature = parsed
+            self.last_target = parsed
+        else:
+            self._targetTemperature = None
 
     def shower_temperature(self, showers: int) -> float | None:
         """Return the configured target temperature for a 1-based shower count."""
-        if (
-            not self.showerTemperature
-            or showers < 1
-            or len(self.showerTemperature) < showers
-        ):
+        if not self.showerTemperature or showers < 1:
             return None
-        entry = self.showerTemperature[showers - 1]
+        has_drop_keys = any(
+            isinstance(item, dict) and SHOWER_DROP_KEY in item
+            for item in self.showerTemperature
+        )
+        entry: Any = None
+        if has_drop_keys:
+            for item in self.showerTemperature:
+                if not isinstance(item, dict):
+                    continue
+                drop_float = _to_float(item.get(SHOWER_DROP_KEY))
+                if (
+                    drop_float is not None
+                    and drop_float > 0
+                    and drop_float.is_integer()
+                    and int(drop_float) == showers
+                ):
+                    entry = item
+                    break
+        elif len(self.showerTemperature) >= showers:
+            entry = self.showerTemperature[showers - 1]
         if not isinstance(entry, dict):
             return None
         parsed = _to_float(entry.get(SHOWER_TEMP_KEY))
-        if parsed is None:
+        if parsed is None or parsed <= 0:
             return None
         return int(parsed) if parsed.is_integer() else parsed
 
@@ -249,8 +271,8 @@ class Device:
         if not isinstance(data, dict) or not data:
             return self
 
-        if _power := data.get(API_KEY_POWER):
-            self.power = _power == API_STATE_ON
+        if API_KEY_POWER in data:
+            self.power = data[API_KEY_POWER] == API_STATE_ON
 
         self.energy = data.get(API_KEY_ENERGY)
         if API_KEY_TEMPERATURE in data:
@@ -264,8 +286,8 @@ class Device:
 
         self.shabbat = data.get(API_KEY_SHABBAT) == API_STATE_ON
 
-        if _fixed_temperature := data.get(API_KEY_FIXED_TEMPERATURE):
-            self.fixedTemperature = _fixed_temperature == API_STATE_ON
+        if API_KEY_FIXED_TEMPERATURE in data:
+            self.fixedTemperature = data[API_KEY_FIXED_TEMPERATURE] == API_STATE_ON
 
         raw_est = data.get(API_KEY_ESTIMATED_TARGET_TIME)
         if isinstance(raw_est, str):

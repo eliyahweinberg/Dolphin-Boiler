@@ -7,6 +7,7 @@ import json
 import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import time
 from http import HTTPStatus
 from typing import Any
 
@@ -1298,9 +1299,13 @@ class TestHelpers:
             ("21:00:15", "21:00:15"),
             ("", ""),
             ("invalid", "invalid"),
+            (time(7, 5, 30), "07:05:30"),
+            (None, ""),
+            (123, ""),
+            (["07:00"], ""),
         ],
     )
-    def test_normalize_time(self, raw: str, expected: str) -> None:
+    def test_normalize_time(self, raw: Any, expected: str) -> None:
         assert _normalize_time(raw) == expected
 
     @pytest.mark.parametrize(
@@ -1314,9 +1319,13 @@ class TestHelpers:
             ("0:00:59", "00:00"),
             ("", ""),
             ("invalid", "invalid"),
+            (time(7, 5, 30), "07:05"),
+            (None, ""),
+            (123, ""),
+            (["07:00"], ""),
         ],
     )
-    def test_normalize_hhmm(self, raw: str, expected: str) -> None:
+    def test_normalize_hhmm(self, raw: Any, expected: str) -> None:
         assert _normalize_hhmm(raw) == expected
 
     def test_get_case_insensitive_lookup(self) -> None:

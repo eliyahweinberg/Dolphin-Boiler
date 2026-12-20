@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from homeassistant.components.water_heater import WaterHeaterEntity
 from homeassistant.components.water_heater.const import (
+    ATTR_OPERATION_MODE,
     STATE_ELECTRIC,
     WaterHeaterEntityFeature,
 )
@@ -14,6 +16,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
@@ -28,6 +31,7 @@ from .entity import DolphinEntity
 OPERATION_LIST = [STATE_ELECTRIC, STATE_OFF]
 
 PARALLEL_UPDATES = 1
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -109,13 +113,24 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
         await self.async_set_operation_mode(STATE_OFF)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set temperature."""
+        """Set temperature (and optional operation mode)."""
         self.coordinator.check_sabbath_mode(self._device)
-        temperature = kwargs.get(ATTR_TEMPERATURE)
-        if temperature is None:
+        operation_mode = kwargs.get(ATTR_OPERATION_MODE)
+        if operation_mode == STATE_OFF:
+            await self.async_set_operation_mode(STATE_OFF)
             return
-        if (device_data := self._get_device()) is None:
+        if operation_mode is not None and operation_mode not in OPERATION_LIST:
+            raise ServiceValidationError(
+                f"Operation mode {operation_mode} is not valid"
+            )
+
+        raw_temp = kwargs.get(ATTR_TEMPERATURE)
+        if raw_temp is None or (device_data := self._get_device()) is None:
             return
+
+        # Round and clamp to Dolphin's integer °C range (handles °F -> °C floats).
+        temperature = float(max(MIN_TEMP, min(MAX_TEMP, round(float(raw_temp)))))
+
         if device_data.temperature is None or temperature >= device_data.temperature:
             await self.coordinator.async_send(
                 self.coordinator.dolphin.turnOnManually,
@@ -128,10 +143,26 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
                     self._device,
                     temperature,
                 )
+            device_data.power = True
+            device_data.targetTemperature = temperature
+            self.coordinator.clear_active_drop(self._device)
+            await self.coordinator.async_refresh()
+        elif device_data.fixedTemperature:
+            # Allow lowering the fixed-temperature setpoint below current water temp.
+            await self.coordinator.async_send(
+                self.coordinator.dolphin.turnOnFixedTemperature,
+                self._device,
+                temperature,
+            )
+            device_data.targetTemperature = temperature
             await self.coordinator.async_refresh()
         else:
-            device_data.targetTemperature = device_data.temperature
-            self.async_write_ha_state()
+            _LOGGER.warning(
+                "Not heating %s: target %s°C is below water temperature %s°C",
+                self.entity_id,
+                temperature,
+                device_data.temperature,
+            )
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         """Set operation mode."""

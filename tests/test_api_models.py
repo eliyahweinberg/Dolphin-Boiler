@@ -676,9 +676,10 @@ class TestDevice:
         device = Device()
         assert device.online is True
         assert device.power is False
-        assert device.energy == 0
+        assert device.energy is None
         assert device.temperature is None
         assert device.targetTemperature is None
+        assert device.last_target is None
         assert device.showerTemperature is None
         assert device.shabbat is False
         assert device.fixedTemperature is False
@@ -753,6 +754,7 @@ class TestDevice:
         device = Device(MAIN_SCREEN_HEATING)
         assert device.temperature == 48.0
         assert device.targetTemperature == 60.0
+        assert device.last_target == 60.0
         assert device.energy == 11.4
 
         returned = device.update_from_dict(MAIN_SCREEN_FALSY_ZEROS)
@@ -760,12 +762,15 @@ class TestDevice:
         assert returned is device
         assert device.energy == 0.0
         assert device.temperature is None
-        assert device.targetTemperature == 20
+        assert device.targetTemperature is None
+        # last_target preserves the last valid positive target.
+        assert device.last_target == 60.0
 
-    def test_negative_temperature_and_target_clamp_properly(self) -> None:
+    def test_negative_temperature_and_target_clear_to_none(self) -> None:
         device = Device({"Temperature": -5, "targetTemperature": -10, "Energy": 0})
         assert device.temperature is None
-        assert device.targetTemperature == 20
+        assert device.targetTemperature is None
+        assert device.last_target is None
         assert device.energy == 0.0
 
     def test_string_numeric_values_are_parsed_to_float(self) -> None:
@@ -782,9 +787,10 @@ class TestDevice:
         device.update_from_dict(MAIN_SCREEN_INVALID_TYPES)
 
         assert device.power is False
-        assert device.energy == 0
+        assert device.energy is None
         assert device.temperature is None
-        assert device.targetTemperature == 20
+        assert device.targetTemperature is None
+        assert device.last_target == 55.0
         # Non-list showerTemperature preserves previous value
         assert device.showerTemperature == initial_showers
         assert device.shabbat is False
@@ -835,10 +841,11 @@ class TestDevice:
         )
 
         assert device.temperature is None
-        assert device.energy == 0
-        assert device.targetTemperature == 20
+        assert device.energy is None
+        assert device.targetTemperature is None
+        assert device.last_target == 60.0
 
-    def test_explicit_none_boolean_flags_behavior(
+    def test_explicit_none_boolean_flags_clear_to_false(
         self,
     ) -> None:
         device = Device(
@@ -857,10 +864,10 @@ class TestDevice:
             }
         )
 
-        assert device.power is True
+        assert device.power is False
         assert device.shabbat is False
-        assert device.fixedTemperature is True
-        assert device.energy == 0
+        assert device.fixedTemperature is False
+        assert device.energy is None
 
     def test_omitted_transient_fields_clear_on_non_empty_update(self) -> None:
         device = Device(
@@ -882,7 +889,7 @@ class TestDevice:
         assert device.power is True
         assert device.temperature == 48.0
         assert device.shabbat is False
-        assert device.energy == 0
+        assert device.energy is None
         assert device.estimatedTargetTime is None
 
     @pytest.mark.parametrize(
@@ -896,9 +903,10 @@ class TestDevice:
                 "targetTemperature": bad_num,
             }
         )
-        assert device.energy == 0
+        assert device.energy is None
         assert device.temperature is None
-        assert device.targetTemperature == 20
+        assert device.targetTemperature is None
+        assert device.last_target is None
 
     def test_shower_temperature_helper(self) -> None:
         device = Device()
@@ -911,6 +919,8 @@ class TestDevice:
             "not-a-dict",  # type: ignore[list-item]
             {"temp": float("nan")},
             {"other": 60},
+            {"temp": 0},
+            {"temp": -5},
         ]
         assert device.shower_temperature(0) is None
         assert device.shower_temperature(-1) is None
@@ -923,6 +933,24 @@ class TestDevice:
         assert device.shower_temperature(5) is None
         assert device.shower_temperature(6) is None
         assert device.shower_temperature(7) is None
+        assert device.shower_temperature(8) is None
+        assert device.shower_temperature(9) is None
+
+    def test_shower_temperature_matches_explicit_drop_keys(self) -> None:
+        device = Device(
+            {
+                "showerTemperature": [
+                    {"drop": 3, "temp": 52},
+                    {"drop": 1.0, "temp": "40.0"},
+                    {"drop": "4", "temp": 60.5},
+                ]
+            }
+        )
+        assert device.shower_temperature(1) == 40
+        assert type(device.shower_temperature(1)) is int
+        assert device.shower_temperature(2) is None
+        assert device.shower_temperature(3) == 52
+        assert device.shower_temperature(4) == 60.5
 
     def test_estimated_target_time_valid_and_whitespace_stripped(self) -> None:
         device = Device({"Power": "ON", "estimatedTargetTime": "  15:45 \n"})

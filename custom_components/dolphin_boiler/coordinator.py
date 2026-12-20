@@ -15,7 +15,7 @@ from homeassistant.exceptions import (
     ServiceValidationError,
 )
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .API.dolphin import (
@@ -76,6 +76,8 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         self.energy_meters: dict[str, bool] = {}
         self.timers_synced: set[str] = set()
         self.settings_synced: set[str] = set()
+        self._synced_schedule_modes: dict[str, bool] = {}
+        self.cloud_device_id: str | None = None
         self._shower_tables: dict[str, ShowerPortionTable] = {}
         self._active_drops: dict[str, tuple[int, float]] = {}
         self._device_nicknames: dict[str, str] = {}
@@ -161,6 +163,12 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                     refreshed_user = self.user
             return await method(refreshed_user, *args)
 
+    def handle_native_auth_error(self, err: DolphinNativeAuthError) -> None:
+        """Clear outage state and trigger reauth after native API auth failure."""
+        _LOGGER.warning("Dolphin native API rejected credentials: %s", err)
+        self._outage_tracker.mark_up(self.config_entry.entry_id)
+        self.config_entry.async_start_reauth(self.hass)
+
     async def async_send(
         self,
         method: Callable[..., Awaitable[None]],
@@ -171,6 +179,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             await self._async_call(method, *args)
         except DolphinLoginError as err:
             self.user = None
+            self._outage_tracker.mark_up(self.config_entry.entry_id)
             self.config_entry.async_start_reauth(self.hass)
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -323,6 +332,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         try:
             settings = await self.native_api.get_settings(device_name)
         except DolphinNativeAuthError as err:
+            self._outage_tracker.mark_up(self.config_entry.entry_id)
             raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
             _LOGGER.warning(
@@ -345,9 +355,14 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             isinstance(settings, dict)
             and SETTING_KEY_FIXED_TEMPERATURE_ENABLED in settings
         ):
-            device.is_fixed_temperature_enabled = parse_bool_flag(
+            previous_mode = self._synced_schedule_modes.get(device_name)
+            new_mode = parse_bool_flag(
                 settings[SETTING_KEY_FIXED_TEMPERATURE_ENABLED]
             )
+            device.is_fixed_temperature_enabled = new_mode
+            if previous_mode is not None and new_mode != previous_mode:
+                self.timers_synced.discard(device_name)
+            self._synced_schedule_modes[device_name] = new_mode
             self.settings_synced.add(device_name)
         elif self.data and device_name in self.data:
             device.is_fixed_temperature_enabled = self.data[
@@ -382,6 +397,7 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
                 device_name,
             )
         except DolphinNativeAuthError as err:
+            self._outage_tracker.mark_up(self.config_entry.entry_id)
             raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
             _LOGGER.warning(
@@ -404,6 +420,24 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
         else:
             self._preserve_previous_timers(device_name, device)
 
+    async def async_refresh_device_schedules(self, device_name: str) -> None:
+        """Refresh coordinator data, and native schedules even if boiler is offline."""
+        await self.async_refresh()
+        if (
+            self.native_api is None
+            or not self.data
+            or (device := self.data.get(device_name)) is None
+            or (self.last_update_success and device.online)
+        ):
+            return
+        try:
+            await self._async_update_device_settings(device_name, device)
+            await self._async_update_device_timers(device_name, device)
+        except ConfigEntryAuthFailed:
+            self.config_entry.async_start_reauth(self.hass)
+            raise
+        self.async_update_listeners()
+
     async def _async_update_data(self) -> dict[str, Device]:
         """Fetch data from Dolphin."""
         try:
@@ -412,9 +446,14 @@ class UpdateCoordinator(DataUpdateCoordinator[dict[str, Device]]):
             raise
         except DolphinLoginError as err:
             self.user = None
+            self._outage_tracker.mark_up(self.config_entry.entry_id)
             raise ConfigEntryAuthFailed(str(err)) from err
         except DolphinError as err:
-            self._outage_tracker.mark_down(self.config_entry.entry_id, err)
+            self._outage_tracker.mark_down(
+                self.config_entry.entry_id,
+                err,
+                title=self.config_entry.title,
+            )
             raise UpdateFailed(str(err)) from err
         except Exception as err:
             raise UpdateFailed(f"Error communicating with Dolphin API: {err}") from err
@@ -448,13 +487,26 @@ def extract_entry_credentials(entry: ConfigEntry) -> tuple[str, str]:
             "Config entry has no credentials; "
             "delete it and add the Dolphin integration again"
         )
-    return username, password
+    return username.strip(), password
 
 
 def build_device_info(coordinator: UpdateCoordinator, device: str) -> DeviceInfo:
     """Build Home Assistant DeviceInfo for a Dolphin boiler device."""
-    return DeviceInfo(
+    info = DeviceInfo(
         identifiers={(DOMAIN, device)},
         manufacturer=MANUFACTURER,
         name=coordinator.get_device_name(device),
+    )
+    if coordinator.cloud_device_id is not None:
+        info["via_device_id"] = coordinator.cloud_device_id
+    return info
+
+
+def build_cloud_device_info(entry: ConfigEntry) -> DeviceInfo:
+    """Build Home Assistant DeviceInfo for the account-level Dolphin Cloud hub."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, entry.entry_id)},
+        entry_type=DeviceEntryType.SERVICE,
+        manufacturer=MANUFACTURER,
+        name=f"Dolphin ({entry.title})" if entry.title else DEFAULT_DEVICE_NAME,
     )

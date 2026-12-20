@@ -22,6 +22,7 @@ PLATFORMS: list[Platform] = [
 ]
 
 BINARY_SENSOR_CONNECTIVITY_SUFFIX = "connectivity"
+BINARY_SENSOR_HA_CLOUD_CONNECTIVITY_SUFFIX = "cloud_connectivity"
 
 MIN_TEMP = 20
 MAX_TEMP = 71

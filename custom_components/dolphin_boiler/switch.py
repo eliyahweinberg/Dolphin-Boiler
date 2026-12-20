@@ -152,10 +152,10 @@ class DropSwitch(BaseDolphinSwitch):
                 translation_domain=DOMAIN,
                 translation_key="fixed_temperature",
             )
-        if device.temperature is not None and device.temperature >= drop_temperature:
+        if device.temperature is not None and device.temperature > drop_temperature:
             _LOGGER.debug(
                 "Skipping drop switch %s for %s: "
-                "current temperature %s°C >= target %s°C",
+                "current temperature %s°C > target %s°C",
                 self._id,
                 self._device,
                 device.temperature,
@@ -261,7 +261,12 @@ class FixedTemperature(BaseDolphinSwitch):
         """Enable fixed temperature."""
         self.coordinator.check_sabbath_mode(self._device)
         device = self._get_device()
-        if device is None or device.targetTemperature is None:
+        target = (
+            device.targetTemperature
+            if device is not None and device.targetTemperature is not None
+            else (device.last_target if device is not None else None)
+        )
+        if device is None or target is None:
             _LOGGER.warning(
                 "Not turning on %s: the boiler has no target temperature yet",
                 self.entity_id,
@@ -270,9 +275,10 @@ class FixedTemperature(BaseDolphinSwitch):
         await self.coordinator.async_send(
             self.coordinator.dolphin.turnOnFixedTemperature,
             self._device,
-            device.targetTemperature,
+            target,
         )
         device.fixedTemperature = True
+        self.coordinator.clear_active_drop(self._device)
         self.async_write_ha_state()
         await self.coordinator.async_refresh()
 
