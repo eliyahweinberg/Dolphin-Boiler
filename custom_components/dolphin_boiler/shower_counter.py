@@ -19,6 +19,9 @@ from .const import (
 )
 
 _SHOWER_STEP_SCALE = 10**SHOWER_COUNT_PRECISION
+_MIN_LOOKUP_DEGREE = -50
+_MAX_LOOKUP_DEGREE = 120
+_MAX_LOOKUP_SHOWERS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +60,15 @@ class ShowerPortionTable:
         floored_temp = math.floor(temperature)
         if floored_temp < self.min_temp:
             return MIN_SHOWER_COUNT
-        return self.degrees_to_showers[floored_temp]
+        if floored_temp in self.degrees_to_showers:
+            return self.degrees_to_showers[floored_temp]
+        return _calculate_showers_from_segments(
+            floored_temp,
+            self.segments,
+            self.min_temp,
+            self.max_temp,
+            self.max_showers,
+        )
 
     def calculate(self, temperature: float | None) -> int | float | None:
         """Return available showers for a boiler temperature, or None if invalid."""
@@ -71,8 +82,17 @@ class ShowerPortionTable:
         if showers <= MIN_SHOWER_COUNT:
             return self.showers_to_degrees[MIN_SHOWER_COUNT]
         if showers >= self.max_showers:
-            return self.showers_to_degrees[self.max_showers]
-        return self.showers_to_degrees[_format_shower_count(showers)]
+            return self.showers_to_degrees.get(self.max_showers, round(self.max_temp))
+        key = _format_shower_count(showers)
+        if key in self.showers_to_degrees:
+            return self.showers_to_degrees[key]
+        return _calculate_degrees_from_segments(
+            key,
+            self.segments,
+            self.min_temp,
+            self.max_temp,
+            self.max_showers,
+        )
 
 
 def parse_shower_points(
@@ -95,6 +115,21 @@ def parse_shower_points(
     return tuple(sorted(points_by_drop.items()))
 
 
+def _normalize_monotonic_points(
+    points: tuple[tuple[int, float], ...],
+) -> list[tuple[int, float]]:
+    """Collapse duplicate or non-monotonic temperatures to strictly rising steps."""
+    normalized: list[tuple[int, float]] = [points[0]]
+    running_max = points[0][1]
+    for drop, temp in points[1:]:
+        if temp > running_max:
+            normalized.append((drop, temp))
+            running_max = temp
+        else:
+            normalized[-1] = (drop, running_max)
+    return normalized
+
+
 def build_shower_portion_table(
     points: tuple[tuple[int, float], ...],
 ) -> ShowerPortionTable | None:
@@ -102,8 +137,9 @@ def build_shower_portion_table(
     if not points:
         return None
 
-    first_drop, first_temp = points[0]
     base_temp = _compute_base_temp(points)
+    normalized = _normalize_monotonic_points(points)
+    first_drop, first_temp = normalized[0]
 
     segments: list[ShowerPortionSegment] = []
     if first_temp > base_temp:
@@ -112,17 +148,14 @@ def build_shower_portion_table(
         )
 
     for (start_drop, start_temp), (end_drop, end_temp) in zip(
-        points,
-        points[1:],
+        normalized,
+        normalized[1:],
         strict=False,
     ):
-        if end_temp > start_temp:
-            segments.append(
-                _make_segment(start_temp, end_temp, start_drop, end_drop)
-            )
+        segments.append(_make_segment(start_temp, end_temp, start_drop, end_drop))
 
     segment_tuple = tuple(segments)
-    max_showers, max_temp = points[-1]
+    max_showers, max_temp = normalized[-1]
     return ShowerPortionTable(
         source_points=points,
         min_temp=base_temp,
@@ -205,9 +238,12 @@ def _format_shower_count(value: float) -> int | float:
 
 def _compute_base_temp(points: tuple[tuple[int, float], ...]) -> float:
     """Compute the 0-shower baseline temperature below the first shower point."""
-    first_temp = points[0][1]
+    first_drop, first_temp = points[0]
     if len(points) >= 2 and points[1][1] > first_temp:
-        return first_temp - (points[1][1] - first_temp)
+        drop_step = points[1][0] - first_drop
+        if drop_step > 0:
+            temp_per_drop = (points[1][1] - first_temp) / drop_step
+            return first_temp - first_drop * temp_per_drop
     if len(points) == 1 and first_temp > DEFAULT_SHOWER_BASE_TEMP:
         return float(DEFAULT_SHOWER_BASE_TEMP)
     return first_temp
@@ -294,8 +330,8 @@ def _build_degrees_to_showers_map(
     max_showers: int,
 ) -> Mapping[int, int | float]:
     """Pre-compute integer degree to shower count lookup map."""
-    min_degree = min(MIN_TEMP, math.floor(min_temp))
-    max_degree = max(MAX_TEMP, math.ceil(max_temp))
+    min_degree = max(_MIN_LOOKUP_DEGREE, min(MIN_TEMP, math.floor(min_temp)))
+    max_degree = min(_MAX_LOOKUP_DEGREE, max(MAX_TEMP, math.ceil(max_temp)))
     return MappingProxyType(
         {
             degree: _calculate_showers_from_segments(
@@ -318,7 +354,7 @@ def _build_showers_to_degrees_map(
 ) -> Mapping[int | float, int]:
     """Pre-compute shower count (at configured precision steps) to integer °C map."""
     start_step = MIN_SHOWER_COUNT * _SHOWER_STEP_SCALE
-    end_step = max_showers * _SHOWER_STEP_SCALE
+    end_step = min(max_showers, _MAX_LOOKUP_SHOWERS) * _SHOWER_STEP_SCALE
     return MappingProxyType(
         {
             (key := _format_shower_count(step / _SHOWER_STEP_SCALE)): (

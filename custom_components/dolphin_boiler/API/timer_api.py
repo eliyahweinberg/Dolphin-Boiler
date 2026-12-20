@@ -364,8 +364,12 @@ class _NativeTimerTransport(Protocol):
     ) -> Awaitable[bool]: ...
 
 
-def _parse_time(time_str: str) -> time | None:
-    """Parse H:MM[:SS] or HH:MM[:SS] into datetime.time, or None if invalid."""
+def _parse_time(time_str: Any) -> time | None:
+    """Parse H:MM[:SS], HH:MM[:SS], or datetime.time into time, else None."""
+    if isinstance(time_str, time):
+        return time_str
+    if not isinstance(time_str, str):
+        return None
     cleaned = time_str.strip()
     parts = cleaned.split(TIME_SEPARATOR)
     # time.fromisoformat rejects single-digit hours/minutes such as "7:5".
@@ -383,17 +387,17 @@ def _parse_time(time_str: str) -> time | None:
         return None
 
 
-def _normalize_time(time_str: str) -> str:
+def _normalize_time(time_str: Any) -> str:
     """Normalize H:MM / HH:MM / H:MM:SS time strings to HH:MM:SS."""
     parsed = _parse_time(time_str)
     if parsed is None:
-        return time_str.strip()
-    return parsed.isoformat(timespec="seconds")
+        return time_str.strip() if isinstance(time_str, str) else ""
+    return f"{parsed.hour:02d}:{parsed.minute:02d}:{parsed.second:02d}"
 
 
-def _normalize_hhmm(time_str: str) -> str:
+def _normalize_hhmm(time_str: Any) -> str:
     """Normalize H:MM / HH:MM / HH:MM:SS time strings to HH:MM."""
     parsed = _parse_time(time_str)
     if parsed is None:
-        return time_str.strip()
-    return parsed.isoformat(timespec="minutes")
+        return time_str.strip() if isinstance(time_str, str) else ""
+    return f"{parsed.hour:02d}:{parsed.minute:02d}"

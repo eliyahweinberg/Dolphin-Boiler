@@ -21,8 +21,9 @@ class DolphinEntity(CoordinatorEntity[UpdateCoordinator]):
 
     @property
     def available(self) -> bool:
-        """Return True when the coordinator is healthy and the device exists."""
-        return super().available and self._get_device() is not None
+        """Return True when the coordinator is healthy and the device is online."""
+        device = self._get_device()
+        return super().available and device is not None and device.online
 
     def _get_device(self) -> Device | None:
         """Return the latest coordinator Device payload for this entity."""

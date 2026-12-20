@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .API.dolphin_native import DolphinNativeAuthError
 from .API.models import BaseTimer, Device, FixedTemperatureTimer, Timer
 from .const import (
     ATTR_BEGIN_TIME,
@@ -90,11 +91,15 @@ class FixedTemperatureScheduleModeSwitch(DolphinEntity, SwitchEntity):
         native_api = self.coordinator.native_api
         if native_api is None:
             return
-        succeeded = (
-            await native_api.enable_fixed_temperature(self._device)
-            if enabled
-            else await native_api.disable_fixed_temperature(self._device)
-        )
+        try:
+            succeeded = (
+                await native_api.enable_fixed_temperature(self._device)
+                if enabled
+                else await native_api.disable_fixed_temperature(self._device)
+            )
+        except DolphinNativeAuthError as err:
+            self.coordinator.handle_native_auth_error(err)
+            raise
         if not succeeded:
             action = "enable" if enabled else "disable"
             raise HomeAssistantError(
@@ -102,6 +107,8 @@ class FixedTemperatureScheduleModeSwitch(DolphinEntity, SwitchEntity):
                 f"for '{self._device}'"
             )
         if (device := self._get_device()) is not None:
+            if device.is_fixed_temperature_enabled != enabled:
+                self.coordinator.timers_synced.discard(self._device)
             device.is_fixed_temperature_enabled = enabled
         self.async_write_ha_state()
         await self.coordinator.async_refresh()
@@ -122,6 +129,7 @@ class BaseTimerSwitch[TimerT: BaseTimer](DolphinEntity, SwitchEntity):
     ) -> None:
         super().__init__(coordinator, device)
         self._timer_id = timer_id
+        self._removed = False
         self._attr_unique_id = (
             f"{Platform.SWITCH}.{device.lower()}{self._unique_id_marker}{timer_id}"
         )
@@ -129,6 +137,13 @@ class BaseTimerSwitch[TimerT: BaseTimer](DolphinEntity, SwitchEntity):
     async def async_added_to_hass(self) -> None:
         """Register entity and optionally assign the configured HA schedule label."""
         await super().async_added_to_hass()
+        if self._removed:
+            ent_reg = er.async_get(self.hass)
+            if ent_reg.async_get(self.entity_id) is not None:
+                ent_reg.async_remove(self.entity_id)
+            else:
+                self.hass.async_create_task(self.async_remove())
+            return
         if self.coordinator.schedule_label_enabled:
             _ensure_schedule_label(
                 self.hass,
@@ -153,9 +168,12 @@ class BaseTimerSwitch[TimerT: BaseTimer](DolphinEntity, SwitchEntity):
     @property
     def available(self) -> bool:
         """Return availability."""
+        device = self._get_device()
         return (
             super().available
             and self.coordinator.native_api_enabled
+            and device is not None
+            and device.is_fixed_temperature_enabled == self.schedule.is_fixed
             and self._timer is not None
         )
 
@@ -185,11 +203,15 @@ class BaseTimerSwitch[TimerT: BaseTimer](DolphinEntity, SwitchEntity):
         native_api = self.coordinator.native_api
         if native_api is None:
             return
-        succeeded = await self.schedule.async_toggle(
-            native_api,
-            self._timer_id,
-            active,
-        )
+        try:
+            succeeded = await self.schedule.async_toggle(
+                native_api,
+                self._timer_id,
+                active,
+            )
+        except DolphinNativeAuthError as err:
+            self.coordinator.handle_native_auth_error(err)
+            raise
         if not succeeded:
             action = "enable" if active else "disable"
             raise HomeAssistantError(
@@ -262,6 +284,7 @@ class TimerEntitySync:
         self._ent_reg = ent_reg
         self._async_add_entities = async_add_entities
         self._timer_entities = timer_entities
+        self._pruned_devices: set[str] = set(coordinator.timers_synced)
 
     @callback
     def sync(self) -> None:
@@ -270,6 +293,16 @@ class TimerEntitySync:
             return
         current_keys = self._add_new_timers()
         self._remove_missing_timers(current_keys)
+        newly_synced = self._coordinator.timers_synced - self._pruned_devices
+        if newly_synced:
+            prune_stale_timer_entities(
+                self._ent_reg,
+                self._coordinator.config_entry.entry_id,
+                self._coordinator,
+                self._timer_entities,
+                devices=newly_synced,
+            )
+            self._pruned_devices.update(newly_synced)
 
     def _add_new_timers(self) -> set[TimerEntityKey]:
         """Create and register entities for any newly appeared timers."""
@@ -339,15 +372,18 @@ def prune_stale_timer_entities(
     entry_id: str,
     coordinator: UpdateCoordinator,
     timer_entities: TimerEntityMap,
+    *,
+    devices: set[str] | None = None,
 ) -> None:
     """Remove stale timer switch entries from the registry for synced devices."""
     if not coordinator.data:
         return
 
+    target_devices = coordinator.data if devices is None else devices
     synced_prefixes = tuple(
         f"{Platform.SWITCH}.{dev.lower()}{marker}"
-        for dev in coordinator.data
-        if dev in coordinator.timers_synced
+        for dev in target_devices
+        if dev in coordinator.data and dev in coordinator.timers_synced
         for marker in TIMER_UNIQUE_ID_MARKERS
     )
     if not synced_prefixes:
@@ -455,6 +491,7 @@ def _remove_timer_entity(
     entity: BaseTimerSwitch[Any],
 ) -> None:
     """Remove a deleted timer switch from the entity registry or platform."""
+    entity._removed = True
     entity_id = (
         ent_reg.async_get_entity_id(Platform.SWITCH, DOMAIN, entity.unique_id)
         if entity.unique_id is not None

@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import logging
-import math
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .API.models import Device
 from .const import (
+    DOMAIN,
     DROP_SWITCH_COUNT,
-    SHOWER_TEMP_KEY,
     TITLE_TEMP_SEPARATOR,
 )
 from .coordinator import DolphinConfigEntry, UpdateCoordinator
@@ -110,14 +110,7 @@ class DropSwitch(BaseDolphinSwitch):
     def _drop_temperature(self) -> float | None:
         """Return the configured shower temperature for this drop, if present."""
         device = self._get_device()
-        if device is None or device.showerTemperature is None:
-            return None
-        if len(device.showerTemperature) <= self._id - 1:
-            return None
-        entry = device.showerTemperature[self._id - 1]
-        if not isinstance(entry, dict):
-            return None
-        return _parse_drop_temperature(entry.get(SHOWER_TEMP_KEY))
+        return device.shower_temperature(self._id) if device is not None else None
 
     @property
     def name(self) -> str:
@@ -135,12 +128,7 @@ class DropSwitch(BaseDolphinSwitch):
     @property
     def available(self) -> bool:
         """Return availability."""
-        if not super().available:
-            return False
-        device = self._get_device()
-        if device is None or device.shabbat or device.fixedTemperature:
-            return False
-        return self._drop_temperature is not None
+        return super().available and self._drop_temperature is not None
 
     @property
     def is_on(self) -> bool:
@@ -152,16 +140,22 @@ class DropSwitch(BaseDolphinSwitch):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the drop switch preset."""
+        self.coordinator.check_sabbath_mode(self._device)
         if self.is_on:
             return
         device = self._get_device()
         drop_temperature = self._drop_temperature
         if device is None or drop_temperature is None:
             return
-        if device.temperature is not None and device.temperature >= drop_temperature:
+        if device.fixedTemperature:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="fixed_temperature",
+            )
+        if device.temperature is not None and device.temperature > drop_temperature:
             _LOGGER.debug(
                 "Skipping drop switch %s for %s: "
-                "current temperature %s°C >= target %s°C",
+                "current temperature %s°C > target %s°C",
                 self._id,
                 self._device,
                 device.temperature,
@@ -169,9 +163,8 @@ class DropSwitch(BaseDolphinSwitch):
             )
             self.async_write_ha_state()
             return
-        user = await self.coordinator.async_ensure_user()
-        await self.coordinator.dolphin.turnOnManually(
-            user,
+        await self.coordinator.async_send(
+            self.coordinator.dolphin.turnOnManually,
             drop_temperature,
             self._device,
         )
@@ -179,21 +172,21 @@ class DropSwitch(BaseDolphinSwitch):
             current_device.power = True
             current_device.targetTemperature = drop_temperature
         self.coordinator.set_active_drop(self._device, self._id, drop_temperature)
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the boiler if this drop switch preset is currently active."""
+        self.coordinator.check_sabbath_mode(self._device)
         if not self.is_on:
             return
-        user = await self.coordinator.async_ensure_user()
-        await self.coordinator.dolphin.turnOffManually(
-            user,
+        await self.coordinator.async_send(
+            self.coordinator.dolphin.turnOffManually,
             self._device,
         )
         if (device := self._get_device()) is not None:
             device.power = False
         self.coordinator.clear_active_drop(self._device)
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh()
 
 
 class ShabbatSwitch(BaseDolphinSwitch):
@@ -220,27 +213,26 @@ class ShabbatSwitch(BaseDolphinSwitch):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable Sabbath mode."""
-        user = await self.coordinator.async_ensure_user()
-        await self.coordinator.dolphin.enableShabbat(
-            user,
+        await self.coordinator.async_stop_heating(self._device)
+        await self.coordinator.async_send(
+            self.coordinator.dolphin.enableShabbat,
             self._device,
         )
         if (device := self._get_device()) is not None:
             device.shabbat = True
-        await self.coordinator.async_request_refresh()
         self.async_write_ha_state()
+        await self.coordinator.async_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable Sabbath mode."""
-        user = await self.coordinator.async_ensure_user()
-        await self.coordinator.dolphin.disableShabbat(
-            user,
+        await self.coordinator.async_send(
+            self.coordinator.dolphin.disableShabbat,
             self._device,
         )
         if (device := self._get_device()) is not None:
             device.shabbat = False
-        await self.coordinator.async_request_refresh()
         self.async_write_ha_state()
+        await self.coordinator.async_refresh()
 
 
 class FixedTemperature(BaseDolphinSwitch):
@@ -267,30 +259,40 @@ class FixedTemperature(BaseDolphinSwitch):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable fixed temperature."""
+        self.coordinator.check_sabbath_mode(self._device)
         device = self._get_device()
-        if device is None or device.targetTemperature is None:
+        target = (
+            device.targetTemperature
+            if device is not None and device.targetTemperature is not None
+            else (device.last_target if device is not None else None)
+        )
+        if device is None or target is None:
+            _LOGGER.warning(
+                "Not turning on %s: the boiler has no target temperature yet",
+                self.entity_id,
+            )
             return
-        user = await self.coordinator.async_ensure_user()
-        await self.coordinator.dolphin.turnOnFixedTemperature(
-            user,
+        await self.coordinator.async_send(
+            self.coordinator.dolphin.turnOnFixedTemperature,
             self._device,
-            device.targetTemperature,
+            target,
         )
         device.fixedTemperature = True
-        await self.coordinator.async_request_refresh()
+        self.coordinator.clear_active_drop(self._device)
         self.async_write_ha_state()
+        await self.coordinator.async_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable fixed temperature."""
-        user = await self.coordinator.async_ensure_user()
-        await self.coordinator.dolphin.turnOffFixedTemperature(
-            user,
+        self.coordinator.check_sabbath_mode(self._device)
+        await self.coordinator.async_send(
+            self.coordinator.dolphin.turnOffFixedTemperature,
             self._device,
         )
         if (device := self._get_device()) is not None:
             device.fixedTemperature = False
-        await self.coordinator.async_request_refresh()
         self.async_write_ha_state()
+        await self.coordinator.async_refresh()
 
 
 def _build_device_switches(
@@ -328,21 +330,3 @@ def _build_device_switches(
         switches.extend(native_switches)
 
     return switches, timer_entities
-
-
-def _parse_drop_temperature(raw: Any) -> float | None:
-    """Parse a finite numeric shower temperature from int, float, or numeric string."""
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, int | float):
-        parsed = float(raw)
-    elif isinstance(raw, str):
-        try:
-            parsed = float(raw.strip())
-        except ValueError:
-            return None
-    else:
-        return None
-    if not math.isfinite(parsed):
-        return None
-    return int(parsed) if parsed.is_integer() else parsed

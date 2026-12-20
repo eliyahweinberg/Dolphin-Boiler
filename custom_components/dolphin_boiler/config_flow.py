@@ -10,6 +10,8 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     TextSelector,
@@ -17,7 +19,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .API.dolphin import Dolphin, DolphinError
+from .API.dolphin import Dolphin, DolphinError, DolphinLoginError
 from .API.dolphin_native import DolphinNative, DolphinNativeAuthError
 from .const import (
     ATTR_DEVICE_NAME,
@@ -62,6 +64,7 @@ _STEP_DELETE_SCHEDULE = "delete_schedule"
 
 _ERROR_FIELD_BASE = "base"
 _ERROR_AUTH = "auth"
+_ERROR_CANNOT_CONNECT = "cannot_connect"
 _ERROR_NATIVE_AUTH = "native_auth"
 _ERROR_SCHEDULE_ACTION_FAILED = "schedule_action_failed"
 
@@ -73,6 +76,7 @@ _ABORT_SCHEDULE_ADDED = "schedule_added"
 _ABORT_SCHEDULE_UPDATED = "schedule_updated"
 _ABORT_SCHEDULE_DELETED = "schedule_deleted"
 _ABORT_REAUTH_SUCCESSFUL = "reauth_successful"
+_ABORT_REAUTH_REQUIRED = "reauth_required"
 _ABORT_RECONFIGURE_SUCCESSFUL = "reconfigure_successful"
 
 _PASSWORD_SELECTOR = TextSelector(
@@ -106,6 +110,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for dolphin."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize."""
@@ -317,6 +322,15 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 if new_unique_id != entry.unique_id:
                     await self.async_set_unique_id(new_unique_id)
                     self._abort_if_unique_id_configured()
+                    if entry.unique_id is not None:
+                        dev_reg = dr.async_get(self.hass)
+                        for device in list(
+                            dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+                        ):
+                            dev_reg.async_update_device(
+                                device.id,
+                                remove_config_entry_id=entry.entry_id,
+                            )
                 return self.async_update_reload_and_abort(
                     entry,
                     unique_id=new_unique_id,
@@ -355,24 +369,30 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Validate cloud and optional native credentials, returning an error key."""
         if not username or not password:
             return _ERROR_AUTH
-        if not await self._test_credentials(username, password):
-            return _ERROR_AUTH
-        if check_native and not await _test_native_credentials(
-            self.hass,
-            username,
-            password,
-        ):
-            return _ERROR_NATIVE_AUTH
+        if (error := await self._test_credentials(username, password)) is not None:
+            return error
+        if check_native and (
+            native_error := await _test_native_credentials(
+                self.hass,
+                username,
+                password,
+            )
+        ) is not None:
+            return native_error
         return None
 
-    async def _test_credentials(self, username: str, password: str) -> bool:
+    async def _test_credentials(self, username: str, password: str) -> str | None:
+        """Validate credentials against Dolphin cloud, returning an error key."""
         dolphin = Dolphin(async_get_clientsession(self.hass))
         try:
             await dolphin.login(username, password)
+        except DolphinLoginError as err:
+            _LOGGER.warning("Dolphin login rejected: %s", err)
+            return _ERROR_AUTH
         except DolphinError as err:
-            _LOGGER.warning("Dolphin login failed: %s", err)
-            return False
-        return True
+            _LOGGER.warning("Could not connect to Dolphin: %s", err)
+            return _ERROR_CANNOT_CONNECT
+        return None
 
 
 class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
@@ -431,9 +451,10 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
                 currently_native=currently_native,
                 currently_label_enabled=currently_label_enabled,
             )
-            if result is not None:
+            if isinstance(result, str):
+                errors[_ERROR_FIELD_BASE] = result
+            elif result is not None:
                 return result
-            errors[_ERROR_FIELD_BASE] = _ERROR_NATIVE_AUTH
 
         schema_fields: dict[Any, Any] = {
             vol.Optional(
@@ -462,8 +483,8 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
         enable_schedule_label: bool,
         currently_native: bool,
         currently_label_enabled: bool,
-    ) -> ConfigFlowResult | None:
-        """Process settings submission; return None if native credential check fails."""
+    ) -> ConfigFlowResult | str | None:
+        """Process settings submission; return error key if native check fails."""
         if not enable_native_api:
             return self.async_create_entry(
                 title="",
@@ -473,8 +494,10 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
                 },
             )
 
-        if not await self._async_validate_stored_native_credentials():
-            return None
+        if not currently_native and (
+            error := await self._async_validate_stored_native_credentials()
+        ) is not None:
+            return error
         if not currently_native:
             return await self.async_step_schedule_label_option()
         if enable_schedule_label:
@@ -570,7 +593,11 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
             return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
         coordinator, _ = context
 
-        device_names = list(coordinator.data.keys())
+        device_names = [
+            dev for dev in coordinator.data if dev in coordinator.settings_synced
+        ]
+        if not device_names:
+            return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
         if user_input is not None:
             device_name = user_input.get(ATTR_DEVICE_NAME)
             if (
@@ -680,11 +707,15 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
                 native_api,
                 resolved.timer_id,
             )
-            if await self._async_execute_timer_action(
+            outcome = await self._async_execute_timer_action(
                 coordinator,
                 action,
                 error_context=f"deleting Dolphin schedule '{resolved.timer_id}'",
-            ):
+                device_name=resolved.device_name,
+            )
+            if outcome == "reauth":
+                return self.async_abort(reason=_ABORT_REAUTH_REQUIRED)
+            if outcome == "ok":
                 return self.async_abort(reason=_ABORT_SCHEDULE_DELETED)
             errors[_ERROR_FIELD_BASE] = _ERROR_SCHEDULE_ACTION_FAILED
 
@@ -713,7 +744,7 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
             return None
         return coordinator, coordinator.native_api
 
-    async def _async_validate_stored_native_credentials(self) -> bool:
+    async def _async_validate_stored_native_credentials(self) -> str | None:
         """Validate stored entry credentials against the Dolphin native API."""
         username = self.config_entry.data.get(CONF_USERNAME)
         password = self.config_entry.data.get(CONF_PASSWORD)
@@ -723,7 +754,7 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
             or not isinstance(password, str)
             or not password
         ):
-            return False
+            return _ERROR_NATIVE_AUTH
         return await _test_native_credentials(
             self.hass,
             username.strip(),
@@ -736,16 +767,27 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
         action: Awaitable[bool],
         *,
         error_context: str,
-    ) -> bool:
+        device_name: str | None = None,
+    ) -> Literal["ok", "failed", "reauth"]:
         """Run a native timer action and refresh coordinator data on success."""
         try:
             succeeded = await action
+        except DolphinNativeAuthError as err:
+            coordinator.handle_native_auth_error(err)
+            return "reauth"
         except Exception:
             _LOGGER.exception("Unexpected error %s", error_context)
-            return False
+            return "failed"
         if succeeded:
-            await coordinator.async_refresh()
-        return succeeded
+            try:
+                if device_name is not None:
+                    await coordinator.async_refresh_device_schedules(device_name)
+                else:
+                    await coordinator.async_refresh()
+            except ConfigEntryAuthFailed:
+                return "reauth"
+            return "ok"
+        return "failed"
 
     def _resolve_add_target_devices(
         self,
@@ -753,10 +795,13 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> list[str] | None:
         """Return target devices for an add-schedule step, or None if invalid."""
         if self._selected_add_device is not None:
-            if self._selected_add_device not in coordinator.data:
+            if (
+                self._selected_add_device not in coordinator.data
+                or self._selected_add_device not in coordinator.settings_synced
+            ):
                 return None
             return [self._selected_add_device]
-        return list(coordinator.data.keys())
+        return [dev for dev in coordinator.data if dev in coordinator.settings_synced]
 
     def _resolve_edit_timer(
         self,
@@ -789,16 +834,21 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
         *,
         error_context: str,
         success_reason: str,
+        device_name: str | None = None,
     ) -> tuple[dict[str, str], ConfigFlowResult | None]:
         """Validate form input, invoke native API action, and return errors or abort."""
         validated = validator(user_input)
         if isinstance(validated, str):
             return {_ERROR_FIELD_BASE: validated}, None
-        if await self._async_execute_timer_action(
+        outcome = await self._async_execute_timer_action(
             coordinator,
             action_factory(validated),
             error_context=error_context,
-        ):
+            device_name=device_name,
+        )
+        if outcome == "reauth":
+            return {}, self.async_abort(reason=_ABORT_REAUTH_REQUIRED)
+        if outcome == "ok":
             return {}, self.async_abort(reason=success_reason)
         return {_ERROR_FIELD_BASE: _ERROR_SCHEDULE_ACTION_FAILED}, None
 
@@ -866,7 +916,7 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
                 if len(target_devices) == 1
                 else user_input.get(ATTR_DEVICE_NAME)
             )
-            if not isinstance(device_name, str) or device_name not in coordinator.data:
+            if not isinstance(device_name, str) or device_name not in target_devices:
                 return self.async_abort(reason=_ABORT_NATIVE_API_UNAVAILABLE)
             if (
                 coordinator.data[device_name].is_fixed_temperature_enabled
@@ -886,6 +936,7 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
                 ),
                 error_context="creating Dolphin schedule",
                 success_reason=_ABORT_SCHEDULE_ADDED,
+                device_name=device_name,
             )
             if abort_result is not None:
                 return abort_result
@@ -936,6 +987,7 @@ class DolphinOptionsFlow(config_entries.OptionsFlowWithReload):
                 ),
                 error_context=f"updating Dolphin schedule '{timer_id}'",
                 success_reason=_ABORT_SCHEDULE_UPDATED,
+                device_name=device_name,
             )
             if abort_result is not None:
                 return abort_result
@@ -952,11 +1004,16 @@ async def _test_native_credentials(
     hass: HomeAssistant,
     username: str,
     password: str,
-) -> bool:
+) -> str | None:
     """Validate credentials against the Dolphin native mobile API."""
     native = DolphinNative(async_get_clientsession(hass), username, password)
     try:
-        return await native.login()
+        if await native.login():
+            return None
     except DolphinNativeAuthError as err:
         _LOGGER.warning("Dolphin native login failed: %s", err)
-        return False
+        return _ERROR_NATIVE_AUTH
+    except Exception as err:
+        _LOGGER.warning("Could not connect to Dolphin native API: %s", err)
+        return _ERROR_CANNOT_CONNECT
+    return _ERROR_CANNOT_CONNECT

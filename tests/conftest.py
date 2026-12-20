@@ -280,27 +280,46 @@ class FakeDolphinCloud:
 
         if path == API_ENDPOINTS["get_devices"]:
             if not self._is_authorized(payload):
-                return FakeClientResponse(200, json.dumps({"error": "unauthorized"}))
+                return FakeClientResponse(
+                    200, json.dumps({"Error": "Authentication failure"})
+                )
             return FakeClientResponse(200, json.dumps(self.devices))
 
         device_name = str(payload.get("deviceName", ""))
 
         if path == API_ENDPOINTS["get_main_screen_data"]:
-            if (
-                not self._is_authorized(payload)
-                or device_name not in self.device_states
-            ):
-                return FakeClientResponse(404, "Not Found")
+            if not self._is_authorized(payload):
+                return FakeClientResponse(
+                    200, json.dumps({"Error": "Authentication failure"})
+                )
+            if device_name not in self.device_states:
+                return FakeClientResponse(
+                    200, json.dumps({"Error": "wifi_timeout"})
+                )
             return FakeClientResponse(
                 200, json.dumps(self.device_states[device_name])
             )
 
         if path == API_ENDPOINTS["is_energy_meter"]:
             if not self._is_authorized(payload):
-                return FakeClientResponse(200, json.dumps({}))
+                return FakeClientResponse(
+                    200, json.dumps({"Error": "Authentication failure"})
+                )
             meter_value = self.energy_meters.get(device_name, "0")
             return FakeClientResponse(
                 200, json.dumps({"isEnergyMeter": meter_value})
+            )
+
+        if path in (
+            API_ENDPOINTS["turn_on_manually"],
+            API_ENDPOINTS["turn_off_manually"],
+            API_ENDPOINTS["enable_shabbat"],
+            API_ENDPOINTS["disable_shabbat"],
+            API_ENDPOINTS["set_fixed_temperature"],
+            API_ENDPOINTS["turn_off_fixed_temperature"],
+        ) and not self._is_authorized(payload):
+            return FakeClientResponse(
+                200, json.dumps({"Error": "Authentication failure"})
             )
 
         if path == API_ENDPOINTS["turn_on_manually"]:
@@ -331,7 +350,7 @@ class FakeDolphinCloud:
 
         if path == API_ENDPOINTS["disable_shabbat"]:
             if device_name in self.device_states:
-                self.device_states[device_name]["Shabbat"] = "OFF"
+                self.device_states[device_name].pop("Shabbat", None)
             return FakeClientResponse(200, json.dumps(make_command_ok_payload()))
 
         if path == API_ENDPOINTS["set_fixed_temperature"]:

@@ -13,7 +13,7 @@ from aiohttp.hdrs import METH_POST
 from homeassistant.exceptions import HomeAssistantError
 from yarl import URL
 
-from ..const import API_AUTH_FAILED, ENERGY_METER_DISABLED
+from ..const import API_AUTH_FAILED, ENERGY_METER_DISABLED, ENERGY_METER_ENABLED
 from .models import Device, User
 
 _LOGGER = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ PARAM_API_KEY = "API_Key"
 PARAM_PASSWORD = "password"
 PARAM_TEMPERATURE = "temperature"
 RESPONSE_KEY_IS_ENERGY_METER = "isEnergyMeter"
+API_ERROR_AUTH_FAILURE = "Authentication failure"
 
 ENDPOINT_GET_API_KEY = f"{API_BASE_PATH}/getAPIkey.php"
 ENDPOINT_GET_DEVICES = f"{API_BASE_PATH}/getDevices.php"
@@ -52,7 +53,15 @@ class DolphinConnectionError(DolphinError):
 
 
 class DolphinAuthError(DolphinError):
-    """Dolphin cloud rejected the credentials."""
+    """Dolphin cloud rejected the API key or login credentials."""
+
+
+class DolphinLoginError(DolphinAuthError):
+    """Dolphin cloud explicitly rejected the username or password."""
+
+
+class DolphinResponseError(DolphinError):
+    """Dolphin cloud returned an API error or unexpected/unreadable payload."""
 
 
 class Dolphin:
@@ -84,7 +93,12 @@ class Dolphin:
                     raise DolphinConnectionError(
                         f"HTTP {response.status} error while requesting {url.path}"
                     )
-                return await response.text(API_ENCODING)
+                try:
+                    return await response.text(API_ENCODING)
+                except UnicodeDecodeError as err:
+                    raise DolphinResponseError(
+                        f"Could not decode response from {url.path}: {err}"
+                    ) from err
         except (TimeoutError, aiohttp.ClientError, socket.gaierror) as err:
             raise DolphinConnectionError(
                 f"Error while requesting {url.path}: {err}"
@@ -102,13 +116,20 @@ class Dolphin:
         if uri == ENDPOINT_GET_API_KEY or not expect_json:
             return stripped
         if not stripped:
-            return None
+            raise DolphinResponseError(
+                f"Empty JSON response while requesting {uri}"
+            )
         try:
-            return json.loads(stripped)
+            result = json.loads(stripped)
         except json.JSONDecodeError as err:
-            raise DolphinError(
+            raise DolphinResponseError(
                 f"Invalid JSON response while requesting {uri}: {err}"
             ) from err
+        if isinstance(result, dict) and (error := result.get("Error")):
+            if error == API_ERROR_AUTH_FAILURE:
+                raise DolphinAuthError(f"API key rejected by {uri}")
+            raise DolphinResponseError(f"Error from {uri}: {error}")
+        return result
 
     async def request(
         self,
@@ -137,31 +158,49 @@ class Dolphin:
         if self._device is None:
             self._device = {}
 
+        errors: dict[str, DolphinResponseError] = {}
+        known_names = {device[PARAM_DEVICE_NAME] for device in user.device}
+
         for device in user.device:
             device_name = device[PARAM_DEVICE_NAME]
             payload = self._device_payload(user, device_name)
-            response_data = await self.request(
-                ENDPOINT_GET_MAIN_SCREEN_DATA,
-                METH_POST,
-                payload,
-            )
-            if response_data is None or response_data == {}:
-                _LOGGER.debug(
-                    "No data received for device %s, keeping last known state",
-                    device_name,
+            try:
+                response_data = await self.request(
+                    ENDPOINT_GET_MAIN_SCREEN_DATA,
+                    METH_POST,
+                    payload,
                 )
-                response_data = {}
-            elif not isinstance(response_data, dict):
-                raise DolphinError(
-                    f"Failed to fetch data for device {device_name}"
-                )
+                if not isinstance(response_data, dict) or not response_data:
+                    raise DolphinResponseError(
+                        f"Empty or unexpected device data for {device_name}"
+                    )
+            except DolphinResponseError as err:
+                errors[device_name] = err
+                continue
+
+            errors.pop(device_name, None)
 
             if device_name not in self._device:
                 self._device[device_name] = Device(response_data)
             else:
-                self._device[device_name] = self._device[device_name].update_from_dict(
-                    response_data
-                )
+                known = self._device[device_name]
+                if not known.online:
+                    _LOGGER.info("Boiler %s is online again", device_name)
+                    known.online = True
+                known.update_from_dict(response_data)
+
+        if errors and len(errors) == len(known_names):
+            raise next(iter(errors.values()))
+
+        for device_name, device_err in errors.items():
+            offline = self._device.setdefault(device_name, Device({}))
+            if offline.online:
+                _LOGGER.info("Boiler %s is offline: %s", device_name, device_err)
+                offline.online = False
+
+        for device_name, known in self._device.items():
+            if device_name not in known_names:
+                known.online = False
 
         return self._device
 
@@ -178,9 +217,9 @@ class Dolphin:
             expect_json=False,
         )
         if not isinstance(api_key, str) or not api_key or api_key.startswith("<"):
-            raise DolphinError("Unexpected API key response from Dolphin API")
+            raise DolphinResponseError("Unexpected API key response from Dolphin API")
         if api_key == API_AUTH_FAILED:
-            raise DolphinAuthError("Invalid username or password")
+            raise DolphinLoginError("Invalid username or password")
 
         user.update_from_dict(api_key)
         self._user = user
@@ -188,15 +227,22 @@ class Dolphin:
 
     async def getDevices(self, user: User) -> User:
         """Fetch devices for an authenticated user."""
+        if user.api is None:
+            raise DolphinAuthError("Not logged in")
         data = {
             PARAM_EMAIL: user.email,
             PARAM_API_KEY: user.api,
         }
         response_data = await self.request(ENDPOINT_GET_DEVICES, METH_POST, data)
-        if not isinstance(response_data, list):
-            raise DolphinError("Unexpected device list response")
+        if not isinstance(response_data, list) or not all(
+            isinstance(item, dict)
+            and isinstance((name := item.get(PARAM_DEVICE_NAME)), str)
+            and bool(name.strip())
+            for item in response_data
+        ):
+            raise DolphinResponseError("Unexpected device list response")
 
-        user.update_from_dict(response_data)
+        user.device = list(response_data)
         self._user = user
         return user
 
@@ -207,6 +253,8 @@ class Dolphin:
         **extra: Any,
     ) -> dict[str, Any]:
         """Build standard device command payload."""
+        if user.api is None:
+            raise DolphinAuthError("Not logged in")
         payload: dict[str, Any] = {
             PARAM_DEVICE_NAME: device_name,
             PARAM_EMAIL: user.email,
@@ -220,8 +268,8 @@ class Dolphin:
         endpoint: str,
         payload: dict[str, Any],
     ) -> None:
-        """Send a command mutation endpoint expecting a 200 OK response."""
-        await self.request(endpoint, METH_POST, payload, expect_json=False)
+        """Send a command mutation endpoint expecting a JSON 200 OK response."""
+        await self.request(endpoint, METH_POST, payload, expect_json=True)
 
     async def turnOnManually(
         self,
@@ -267,12 +315,11 @@ class Dolphin:
             METH_POST,
             self._device_payload(user, deviceName),
         )
-        if (
-            not isinstance(response, dict)
-            or RESPONSE_KEY_IS_ENERGY_METER not in response
-        ):
-            return ENERGY_METER_DISABLED
-        return str(response[RESPONSE_KEY_IS_ENERGY_METER])
+        if not isinstance(response, dict):
+            raise DolphinResponseError("Unexpected energy meter response")
+        if str(response.get(RESPONSE_KEY_IS_ENERGY_METER)) == ENERGY_METER_ENABLED:
+            return ENERGY_METER_ENABLED
+        return ENERGY_METER_DISABLED
 
     async def turnOnFixedTemperature(
         self,

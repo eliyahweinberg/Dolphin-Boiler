@@ -8,6 +8,8 @@
 
 Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplitsky/) ([`0xAlon/dolphin`](https://github.com/0xAlon/dolphin)). Maintained and modernized for Home Assistant 2026+ by [@eliyahweinberg](https://github.com/eliyahweinberg) with thanks to the original developer.
 
+> **Disclaimer:** This is an unofficial, **community-maintained integration** and is not affiliated with, endorsed by, or supported by Dolphin Boiler. It is provided **"as is"** without warranty of any kind. The maintainers and contributors accept **no responsibility or liability** for any issues, damages, service disruptions, or account/device impacts resulting from its use.
+
 ## Requirements
 
 - **Home Assistant `2026.10.0`** or newer
@@ -47,9 +49,14 @@ Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplit
 
 ## Devices
 
-A device is created for each dolphin unit. Each device contains:
+An account hub **service device** is created for each configured Dolphin account and contains:
+
+- `Dolphin Cloud connection` diagnostic binary sensor (`cloud_connectivity`) — tracks Home Assistant ↔ Dolphin Cloud reachability independently of individual boilers.
+
+A device linked to the account hub is created for each Dolphin unit. Each boiler device contains:
 
 - `Water heater`
+- `Cloud connection` diagnostic binary sensor — reports `on` when both cloud polling succeeds and the individual boiler is online
 - `Available showers sensor`
 - `Electric current sensor (on supported devices)`
 - `Estimated target time sensor`
@@ -61,7 +68,7 @@ A device is created for each dolphin unit. Each device contains:
 
 ## Native Mobile API & Schedules (Optional, Experimental)
 
-> **Experimental:** All native mobile API–based features (schedules and fixed-temperature schedule mode) are experimental because they rely on Dolphin's undocumented mobile app API.
+> **Use at your own risk:** All native mobile API–based features (schedules and fixed-temperature schedule mode) are **experimental** and rely on Dolphin's undocumented mobile app API. **Using the native mobile API is entirely at your own risk**—it may change or stop working without notice, could cause unexpected behavior or account/device issues, and the maintainers take **no responsibility** for any consequences of enabling or using it.
 
 During initial integration setup, you can toggle the **Enable native mobile API (experimental, schedules)** switch (disabled by default), or enable/disable it later under **Settings → Devices & Services → Dolphin Boiler → Configure → Integration settings**. You can also optionally enable **Assign Home Assistant label to schedule switches** (disabled by default) and customize the label name (defaults to `Dolphin Boiler Schedule`) to automatically tag schedule switch entities in Home Assistant.
 
@@ -129,3 +136,24 @@ For automations and scripts (or manual calls via **Developer Tools → Actions**
 ### Limitations
 
 - `isTemperatureReduction` and `maxShowers` on fixed-temperature schedules require a paid Dolphin subscription and cannot be configured from Home Assistant. New schedules created from Home Assistant send `0` for both fields, while existing values configured in the Dolphin app are preserved unchanged when editing a schedule from Home Assistant.
+
+## Recent Changes (v2.2.3)
+
+### Reliability & API Hardening
+- **Per-boiler offline/recovery tracking:** Individual offline or removed boilers are marked unavailable without taking healthy sibling boilers offline. Empty `{}` responses from Dolphin no longer falsely flip offline boilers back online or create phantom zeroed devices.
+- **Dual connectivity diagnostics:** Added an account-level `Dolphin Cloud connection` (`cloud_connectivity`) binary sensor on the account hub service device, while the per-boiler `Cloud connection` binary sensor reports `last_update_success and device.online`.
+- **Resilient authentication & outage tracking:** Added deduplicated single-retry auto re-login on rejected API keys, narrowed setup/config-flow re-authentication triggers to invalid credentials (`DolphinLoginError`) so transient outages retry cleanly, and deduplicated outage notifications with the account entry title.
+- **Stricter payload parsing:** Rejected non-finite floats (`NaN`/`inf`), detected HTTP 200 JSON error envelopes, validated API keys/device lists/energy-meter responses, preserved existing energy sensors on flaky `"0"` responses, stored `targetTemperature` as `None` when omitted/`0` (retaining `last_target`), and treated omitted/invalid `Energy` as `None`.
+- **Shower counter & timer API hardening:** Scaled shower lookup base temperature by drop step size, normalized non-monotonic curve points, bounded lookup tables, and hardened time parsing for `datetime.time` and non-string inputs.
+
+### Entities, Safety Guards & Controls
+- **Sabbath mode fixes & guards:** Cleared stuck Sabbath mode when Dolphin omits `"Shabbat"` from payloads. The water heater, drop switches, and fixed-temperature switch remain visible in Sabbath mode (and drop switches in fixed-temperature mode) while blocking invalid commands with translated `ServiceValidationError` messages. Turning on Sabbath mode stops both manual heating and fixed temperature first.
+- **Improved heating & temperature control:** Turning the water heater `off` stops both manual heating and fixed temperature even if `power` is already `False`. `water_heater.set_temperature` honors `operation_mode`, rounds and clamps °C values to `[20, 71]` (fixing °F conversion precision), allows lowering the target below current temperature in fixed-temperature mode, and clears any active drop switch optimistically. `FixedTemperature` falls back to `last_target` when no current target is set.
+- **Drop switch auto-sync:** Active shower drop switches now match `targetTemperature` on poll (surviving restarts and app/water-heater changes) while keeping the active switch stable if shower temperatures shift mid-heat.
+- **Optimistic UI & immediate refresh:** Commands sent from entities route through `async_send()` (with translated `command_failed` errors and single-retry re-login) and trigger immediate state updates.
+
+### Native API, Flows & Services
+- **Strict service validation & multi-account routing:** All 6 schedule actions enforce strict schemas matching `services.yaml`, prefer native-API-enabled entries when resolving device names across multiple accounts, trigger re-authentication on `DolphinNativeAuthError`, and refresh schedules safely for both single- and multi-boiler accounts.
+- **Config/options flow & migration:** Bumped entry `MINOR_VERSION` to `2` with legacy `unique_id` migration, cleaned up old device registry links on account switch during reauth/reconfigure, separated native `cannot_connect` vs `native_auth` errors, aborted the options flow with `reauth_required` on native auth failures, skipped offline boilers during native polling, filtered multi-boiler add-schedule flows to synced devices, and cleaned up orphaned timer entities when disabling the native API.
+- **Timer switch safety:** Handled native auth errors on timer/mode switches, checked schedule mode alignment in `available`, closed the pending add/remove entity race, and tracked synced schedule modes across optimistic toggles.
+- **Translations & CI:** Added translated strings for `ha_cloud_connection`, `cannot_connect`, `reauth_required`, `sabbath_mode`, `fixed_temperature`, and `command_failed` (kept in sync between `strings.json` and `translations/en.json`). Removed daily CI cron schedules, added `workflow_dispatch` and read-only permissions, and upgraded `actions/checkout` to `v4`.

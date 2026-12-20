@@ -21,29 +21,43 @@ class OutageTracker:
         """Initialize the outage tracker."""
         self._hass = hass
         self._down_since: dict[str, datetime] = {}
+        self._notified: set[str] = set()
 
-    def mark_down(self, entry_id: str, err: Exception) -> None:
+    def mark_down(
+        self,
+        entry_id: str,
+        err: Exception,
+        *,
+        title: str | None = None,
+    ) -> None:
         """Record an outage start time and notify once threshold is reached."""
         now = dt_util.utcnow()
         since = self._down_since.setdefault(entry_id, now)
-        if now - since < OFFLINE_NOTIFY_AFTER:
+        if now - since < OFFLINE_NOTIFY_AFTER or entry_id in self._notified:
             return
 
+        self._notified.add(entry_id)
         local_since = dt_util.as_local(since).strftime("%Y-%m-%d %H:%M:%S")
         message = (
             f"Unable to reach Dolphin cloud since {local_since}. "
             f"Last error: {err}"
         )
+        notification_title = (
+            f"Dolphin unavailable ({title})" if title else "Dolphin unavailable"
+        )
         persistent_notification.async_create(
             self._hass,
             message,
-            title="Dolphin unavailable",
+            title=notification_title,
             notification_id=self._notification_id(entry_id),
         )
 
     def mark_up(self, entry_id: str) -> None:
         """Clear outage state for an entry and dismiss any active notification."""
-        if self._down_since.pop(entry_id, None) is not None:
+        was_down = self._down_since.pop(entry_id, None) is not None
+        was_notified = entry_id in self._notified
+        self._notified.discard(entry_id)
+        if was_down or was_notified:
             persistent_notification.async_dismiss(
                 self._hass,
                 self._notification_id(entry_id),
