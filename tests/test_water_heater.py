@@ -51,6 +51,7 @@ from tests.fixtures.api_responses import (
     DEFAULT_ESTIMATED_TARGET_TIME,
     DEVICE_ID_PRIMARY,
     DEVICE_NICKNAME_PRIMARY,
+    make_shower_temperatures,
 )
 
 ENTITY_ID = "water_heater.master_boiler"
@@ -95,8 +96,8 @@ async def test_water_heater_entity_registration_and_attributes(
     assert state is not None
     assert state.state == STATE_OFF
     assert state.attributes["current_temperature"] == 42
-    # Regression check (1.7): target_temperature stays valid even when off.
-    assert state.attributes["temperature"] == 55
+    # While off, the target shows the next shower temperature above the water.
+    assert state.attributes["temperature"] == 44
     assert state.attributes["min_temp"] == MIN_TEMP
     assert state.attributes["max_temp"] == MAX_TEMP
     assert state.attributes["target_temp_step"] == TARGET_TEMP_STEP
@@ -201,7 +202,8 @@ async def test_water_heater_turn_on_off_and_operation_mode(
     )
     assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"]) == []
 
-    # Turn ON via water_heater.turn_on -> calls turnOnManually with max_temp=71.
+    # Turn ON via water_heater.turn_on -> heats to the next shower temperature
+    # above the water temperature (42 -> 44).
     await hass.services.async_call(
         WATER_HEATER_DOMAIN,
         SERVICE_TURN_ON,
@@ -213,7 +215,7 @@ async def test_water_heater_turn_on_off_and_operation_mode(
     on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
     assert len(on_calls) == 1
     assert on_calls[0].data is not None
-    assert on_calls[0].data["temperature"] == MAX_TEMP
+    assert on_calls[0].data["temperature"] == 44
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
@@ -491,7 +493,7 @@ async def test_water_heater_set_temperature_branches(
     assert fixed_calls[0].data["temperature"] == 30.0
     assert coordinator.data[DEVICE_ID_PRIMARY].targetTemperature == 30.0
 
-    # 5. Target < current (42) while fixedTemperature=False logs warning, no mutation.
+    # 5. Target < current (42) while fixedTemperature=False and off is a no-op.
     fake_dolphin_cloud.set_device_state(
         DEVICE_ID_PRIMARY, fixedTemperature="OFF", targetTemperature=55
     )
@@ -625,3 +627,250 @@ async def test_water_heater_set_temperature_rounding_clamping_and_mode(
         await entity.async_set_temperature(
             **{ATTR_TEMPERATURE: 60, ATTR_OPERATION_MODE: "bogus"}
         )
+
+
+async def _refresh_with_state(
+    hass: HomeAssistant,
+    coordinator: UpdateCoordinator,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    **state: Any,
+) -> None:
+    """Apply cloud device state, refresh, and clear recorded calls."""
+    fake_dolphin_cloud.set_device_state(DEVICE_ID_PRIMARY, **state)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    fake_dolphin_cloud.clear_calls()
+
+
+async def _call_set_temperature(
+    hass: HomeAssistant,
+    temperature: float,
+) -> None:
+    """Call water_heater.set_temperature on the primary entity."""
+    await hass.services.async_call(
+        WATER_HEATER_DOMAIN,
+        SERVICE_SET_TEMPERATURE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_TEMPERATURE: temperature},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+
+async def test_water_heater_lowering_target_below_water_turns_off(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Heating at 71 with water 64, set 60 -> turnOffManually and state off."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    await _refresh_with_state(
+        hass,
+        coordinator,
+        fake_dolphin_cloud,
+        Power="ON",
+        Temperature=64,
+        targetTemperature=71,
+    )
+
+    await _call_set_temperature(hass, 60)
+
+    assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"])) == 1
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.state == STATE_OFF
+
+
+async def test_water_heater_target_equal_to_water_turns_off(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """A target equal to the water temperature turns heating off."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    await _refresh_with_state(
+        hass,
+        coordinator,
+        fake_dolphin_cloud,
+        Power="ON",
+        Temperature=64,
+        targetTemperature=71,
+    )
+
+    await _call_set_temperature(hass, 64)
+
+    assert len(fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_off_manually"])) == 1
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+
+
+async def test_water_heater_target_below_water_while_off_sends_no_command(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Target at or below the water temperature while off is a no-op."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    await _refresh_with_state(
+        hass,
+        coordinator,
+        fake_dolphin_cloud,
+        Power="OFF",
+        Temperature=64,
+    )
+
+    await _call_set_temperature(hass, 60)
+
+    assert fake_dolphin_cloud.get_calls() == []
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.state == STATE_OFF
+
+
+async def test_water_heater_off_without_target_shows_next_drop_and_heats(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Off with no reported target shows the next drop; slider above water heats."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    await _refresh_with_state(
+        hass,
+        coordinator,
+        fake_dolphin_cloud,
+        Power="OFF",
+        Temperature=41,
+        targetTemperature=0,
+        showerTemperature=make_shower_temperatures([41, 50, 56, 65]),
+    )
+
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.attributes["temperature"] == 50
+    assert coordinator.data[DEVICE_ID_PRIMARY].targetTemperature is None
+
+    await _call_set_temperature(hass, 56)
+
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 1
+    assert on_calls[0].data is not None
+    assert on_calls[0].data["temperature"] == 56
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.state == STATE_ELECTRIC
+
+
+@pytest.mark.parametrize(
+    ("water", "drops", "expected"),
+    [
+        (41, [41, 50, 56, 65], 50),
+        (64, [41, 50, 56, 65], 65),
+        (65, [41, 50, 56, 65], MAX_TEMP),
+    ],
+)
+async def test_water_heater_turn_on_heats_to_next_drop(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+    water: int,
+    drops: list[int],
+    expected: int,
+) -> None:
+    """turn_on heats to the next drop above water, falling back to MAX_TEMP."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    await _refresh_with_state(
+        hass,
+        coordinator,
+        fake_dolphin_cloud,
+        Power="OFF",
+        Temperature=water,
+        showerTemperature=make_shower_temperatures(drops),
+    )
+
+    await hass.services.async_call(
+        WATER_HEATER_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: ENTITY_ID},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 1
+    assert on_calls[0].data is not None
+    assert on_calls[0].data["temperature"] == expected
+
+
+async def test_water_heater_turn_on_without_drops_uses_max_temp(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Missing drop data falls back to MAX_TEMP."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    await _refresh_with_state(
+        hass,
+        coordinator,
+        fake_dolphin_cloud,
+        Power="OFF",
+        Temperature=41,
+        showerTemperature=[],
+    )
+
+    await hass.services.async_call(
+        WATER_HEATER_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: ENTITY_ID},
+        blocking=True,
+    )
+
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 1
+    assert on_calls[0].data is not None
+    assert on_calls[0].data["temperature"] == MAX_TEMP
+
+
+async def test_water_heater_set_temperature_sends_whole_number(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """set_temperature sends an int payload, not a float."""
+    await _call_set_temperature(hass, 55)
+
+    on_calls = fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"])
+    assert len(on_calls) == 1
+    assert on_calls[0].data is not None
+    assert isinstance(on_calls[0].data["temperature"], int)
+    assert on_calls[0].data["temperature"] == 55
+
+
+async def test_water_heater_fixed_temperature_lowering_and_reported_target(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_dolphin_cloud: FakeDolphinCloud,
+) -> None:
+    """Fixed mode still lowers the setpoint and shows the reported target."""
+    coordinator: UpdateCoordinator = init_integration.runtime_data
+    await _refresh_with_state(
+        hass,
+        coordinator,
+        fake_dolphin_cloud,
+        Power="OFF",
+        Temperature=64,
+        targetTemperature=60,
+        fixedTemperature="ON",
+    )
+
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.attributes["temperature"] == 60
+
+    await _call_set_temperature(hass, 50)
+
+    assert fake_dolphin_cloud.get_calls(API_ENDPOINTS["turn_on_manually"]) == []
+    fixed_calls = fake_dolphin_cloud.get_calls(
+        API_ENDPOINTS["set_fixed_temperature"]
+    )
+    assert len(fixed_calls) == 1
+    assert fixed_calls[0].data is not None
+    assert fixed_calls[0].data["temperature"] == 50

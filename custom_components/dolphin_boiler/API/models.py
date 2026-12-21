@@ -7,6 +7,9 @@ from typing import Any
 
 from ..const import (
     API_AUTH_FAILED,
+    DROP_SWITCH_COUNT,
+    MAX_TEMP,
+    MIN_TEMP,
     MIN_TRIGGER_THRESHOLD,
     SHOWER_DROP_KEY,
     SHOWER_TEMP_KEY,
@@ -265,6 +268,27 @@ class Device:
         if parsed is None or parsed <= 0:
             return None
         return int(parsed) if parsed.is_integer() else parsed
+
+    def next_shower_temperature(self) -> float | None:
+        """Return the lowest shower temperature strictly above the water temperature.
+
+        Temperatures outside MIN_TEMP..MAX_TEMP are ignored. Returns None when
+        the water temperature is unknown or no configured shower temperature
+        is higher than it.
+        """
+        if self.temperature is None:
+            return None
+        candidates: list[float] = []
+        for showers in range(1, DROP_SWITCH_COUNT + 1):
+            candidate = self.shower_temperature(showers)
+            if candidate is None:
+                continue
+            if candidate < MIN_TEMP or candidate > MAX_TEMP:
+                continue
+            if candidate <= self.temperature:
+                continue
+            candidates.append(candidate)
+        return min(candidates) if candidates else None
 
     def update_from_dict(self, data: dict[str, Any] | None) -> Device:
         """Return Device object from Dolphin API response."""
