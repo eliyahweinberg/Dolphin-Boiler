@@ -19,6 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .API.models import Device
 from .const import (
     ATTR_ESTIMATED_TARGET_TIME,
     MAX_TEMP,
@@ -84,7 +85,13 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
     def native_target_temperature(self) -> float | None:
         """Return the temperature we try to reach in the native unit."""
         device = self._get_device()
-        return device.targetTemperature if device is not None else None
+        if device is None:
+            return None
+        if device.power:
+            return device.targetTemperature
+        if device.fixedTemperature and device.targetTemperature is not None:
+            return device.targetTemperature
+        return self._turn_on_target(device)
 
     @property
     def current_operation(self) -> str | None:
@@ -129,25 +136,22 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
             return
 
         # Round and clamp to Dolphin's integer °C range (handles °F -> °C floats).
-        temperature = float(max(MIN_TEMP, min(MAX_TEMP, round(float(raw_temp)))))
+        temperature = max(MIN_TEMP, min(MAX_TEMP, round(float(raw_temp))))
 
+        if device_data.fixedTemperature:
+            await self._set_fixed_mode_temperature(device_data, temperature)
+        else:
+            await self._set_manual_mode_temperature(device_data, temperature)
+
+    async def _set_fixed_mode_temperature(
+        self,
+        device_data: Device,
+        temperature: int,
+    ) -> None:
+        """Set the target while fixed-temperature mode is active."""
         if device_data.temperature is None or temperature >= device_data.temperature:
-            await self.coordinator.async_send(
-                self.coordinator.dolphin.turnOnManually,
-                temperature,
-                self._device,
-            )
-            if device_data.fixedTemperature:
-                await self.coordinator.async_send(
-                    self.coordinator.dolphin.turnOnFixedTemperature,
-                    self._device,
-                    temperature,
-                )
-            device_data.power = True
-            device_data.targetTemperature = temperature
-            self.coordinator.clear_active_drop(self._device)
-            await self.coordinator.async_refresh()
-        elif device_data.fixedTemperature:
+            await self._heat_to(device_data, temperature)
+        else:
             # Allow lowering the fixed-temperature setpoint below current water temp.
             await self.coordinator.async_send(
                 self.coordinator.dolphin.turnOnFixedTemperature,
@@ -156,13 +160,50 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
             )
             device_data.targetTemperature = temperature
             await self.coordinator.async_refresh()
-        else:
-            _LOGGER.warning(
-                "Not heating %s: target %s°C is below water temperature %s°C",
-                self.entity_id,
+
+    async def _set_manual_mode_temperature(
+        self,
+        device_data: Device,
+        temperature: int,
+    ) -> None:
+        """Set the target outside fixed-temperature mode."""
+        if device_data.temperature is None or temperature > device_data.temperature:
+            await self._heat_to(device_data, temperature)
+            return
+        _LOGGER.debug(
+            "Target %s°C is not above water temperature %s°C for %s; not heating",
+            temperature,
+            device_data.temperature,
+            self.entity_id,
+        )
+        if device_data.power and await self.coordinator.async_stop_heating(
+            self._device
+        ):
+            await self.coordinator.async_refresh()
+
+    async def _heat_to(self, device_data: Device, temperature: int) -> None:
+        """Start manual heating to a target and sync fixed temperature if active."""
+        await self.coordinator.async_send(
+            self.coordinator.dolphin.turnOnManually,
+            temperature,
+            self._device,
+        )
+        if device_data.fixedTemperature:
+            await self.coordinator.async_send(
+                self.coordinator.dolphin.turnOnFixedTemperature,
+                self._device,
                 temperature,
-                device_data.temperature,
             )
+        device_data.power = True
+        device_data.targetTemperature = temperature
+        self.coordinator.clear_active_drop(self._device)
+        await self.coordinator.async_refresh()
+
+    @staticmethod
+    def _turn_on_target(device_data: Device) -> float:
+        """Return the next shower temperature above the water, else MAX_TEMP."""
+        next_temperature = device_data.next_shower_temperature()
+        return next_temperature if next_temperature is not None else MAX_TEMP
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         """Set operation mode."""
@@ -175,7 +216,7 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
         elif operation_mode == STATE_ELECTRIC and not device_data.power:
             await self.coordinator.async_send(
                 self.coordinator.dolphin.turnOnManually,
-                self._attr_max_temp,
+                self._turn_on_target(device_data),
                 self._device,
             )
             await self.coordinator.async_refresh()
