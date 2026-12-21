@@ -137,6 +137,14 @@ For automations and scripts (or manual calls via **Developer Tools → Actions**
 
 - `isTemperatureReduction` and `maxShowers` on fixed-temperature schedules require a paid Dolphin subscription and cannot be configured from Home Assistant. New schedules created from Home Assistant send `0` for both fields, while existing values configured in the Dolphin app are preserved unchanged when editing a schedule from Home Assistant.
 
+## Recent Changes (v2.3.0)
+
+### Water Heater Target Behavior
+- **Turn on heats to the next drop:** `water_heater.turn_on` and `set_operation_mode: electric` now heat to the lowest configured shower temperature strictly above the current water temperature (for example, water at 41 °C with drops at 41/50/56/65 heats to 50 °C), instead of always heating to 71 °C. If there is no higher drop, no drop data, or no water temperature, the target falls back to 71 °C. Automations that relied on `turn_on` heating to 71 °C should call `set_temperature` with an explicit target instead.
+- **Slider works while off:** While the boiler is off, the water heater shows the next-drop target (even if Dolphin reports no target), so the slider can be moved to start heating. Setting a target above the water temperature starts heating to it.
+- **Lowering the target stops heating:** Setting a target at or below the current water temperature turns heating off while the boiler is heating, and does nothing while it is off (no error and no warning). In fixed-temperature mode the setpoint can still be lowered below the water temperature, and the reported target is shown.
+- **Whole-number temperatures:** Temperatures are sent to Dolphin as whole numbers (for example `55` instead of `55.0`).
+
 ## Recent Changes (v2.2.3)
 
 ### Reliability & API Hardening
