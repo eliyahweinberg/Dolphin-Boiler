@@ -989,3 +989,48 @@ class TestDevice:
         device.update_from_dict({"Power": "OFF"})
         assert device.power is False
         assert device.estimatedTargetTime is None
+
+
+def _device_with_drops(
+    water: float | None,
+    drops: list[Any] | None,
+) -> Device:
+    """Build a Device with a water temperature and showerTemperature list."""
+    device = Device()
+    device.temperature = water
+    device.showerTemperature = (
+        None if drops is None else [{"temp": drop} for drop in drops]
+    )
+    return device
+
+
+@pytest.mark.parametrize(
+    ("water", "drops", "expected"),
+    [
+        (41, [41, 50, 56, 65], 50),
+        (64, [41, 50, 56, 65], 65),
+        (65, [41, 50, 56, 65], None),
+        (30, [65, 41, 56, 50], 41),
+        (70, [41, 50, 56, 65], None),
+        (50, None, None),
+        (None, [41, 50, 56, 65], None),
+        (30, [10, 19, 72, 90], None),
+        (30, [10, 72, 45], 45),
+    ],
+)
+def test_next_shower_temperature(
+    water: float | None,
+    drops: list[Any] | None,
+    expected: float | None,
+) -> None:
+    """Next shower temperature is the lowest valid drop strictly above water."""
+    device = _device_with_drops(water, drops)
+    assert device.next_shower_temperature() == expected
+
+
+def test_next_shower_temperature_is_whole_number_type() -> None:
+    """Integral temperatures stay int so they serialise as whole numbers."""
+    device = _device_with_drops(41, [41.0, 50.0])
+    result = device.next_shower_temperature()
+    assert result == 50
+    assert isinstance(result, int)
