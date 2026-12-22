@@ -1098,7 +1098,7 @@ async def test_fixed_schedule_services_end_to_end(
         assert set_calls[0].data["temperature"] == str(MIN_TEMP)
         assert set_calls[0].data["triggerThreshold"] == str(MIN_TRIGGER_THRESHOLD)
         assert set_calls[0].data["isTargetOnStart"] == "0"
-        assert set_calls[0].data["appVersion"] == "3.6"
+        assert set_calls[0].data["appVersion"] == "3.8"
         assert set_calls[0].data["isTemperatureReduction"] == "0"
         assert set_calls[0].data["maxShowers"] == "0"
         entity_201 = entity_registry.async_get_entity_id(
