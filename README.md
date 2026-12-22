@@ -137,6 +137,11 @@ For automations and scripts (or manual calls via **Developer Tools → Actions**
 
 - `isTemperatureReduction` and `maxShowers` on fixed-temperature schedules require a paid Dolphin subscription and cannot be configured from Home Assistant. New schedules created from Home Assistant send `0` for both fields, while existing values configured in the Dolphin app are preserved unchanged when editing a schedule from Home Assistant.
 
+## Recent Changes (v2.3.1)
+
+### Dolphin App 3.8 Compatibility
+- **App version:** Creating, editing and enabling fixed-temperature schedules now sends `appVersion` `3.8` to the native API (previously `3.6`), matching the current Dolphin mobile app.
+
 ## Recent Changes (v2.3.0)
 
 ### Water Heater Target Behavior
