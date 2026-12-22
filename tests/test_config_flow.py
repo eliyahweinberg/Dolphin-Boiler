@@ -19,7 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import TextSelector, TextSelectorType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.dolphin_boiler.API.dolphin_native import (
     ENDPOINT_LOGIN,
@@ -1537,8 +1537,7 @@ class TestOptionsFlow:
         await hass.async_block_till_done()
         assert result.get("type") is FlowResultType.ABORT
         assert result.get("reason") == "reconfigure_successful"
-        updated = dev_reg.async_get(old_device.id)
-        assert updated is None or entry.entry_id not in updated.config_entries
+        assert dev_reg.async_get(old_device.id) is None
 
 
 def _setup_loaded_entry(

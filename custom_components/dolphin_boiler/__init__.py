@@ -123,9 +123,9 @@ async def async_setup_entry(
     if native_api is None:
         _remove_stale_timer_entities(hass, entry)
 
-    hub_device = dr.async_get(hass).async_get_or_create(
+    hub_device = dr.async_get(hass).async_get_or_create_from_info(
         config_entry_id=entry.entry_id,
-        **build_cloud_device_info(entry),
+        device_info=build_cloud_device_info(entry),
     )
     coordinator.cloud_device_id = hub_device.id
 

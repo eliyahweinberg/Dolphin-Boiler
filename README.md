@@ -12,7 +12,7 @@ Originally developed by [Alon Teplitsky](https://www.linkedin.com/in/alon-teplit
 
 ## Requirements
 
-- **Home Assistant `2026.10.0`** or newer
+- **Home Assistant `2026.11.0`** or newer
 
 ## Installation
 
@@ -136,6 +136,12 @@ For automations and scripts (or manual calls via **Developer Tools → Actions**
 ### Limitations
 
 - `isTemperatureReduction` and `maxShowers` on fixed-temperature schedules require a paid Dolphin subscription and cannot be configured from Home Assistant. New schedules created from Home Assistant send `0` for both fields, while existing values configured in the Dolphin app are preserved unchanged when editing a schedule from Home Assistant.
+
+## Recent Changes (v2.4.0)
+
+### Home Assistant 2026.11 Compatibility
+- **Minimum version:** Home Assistant `2026.11.0` or newer is now required.
+- **Deprecations:** Replaced deprecated device registry and `DeviceInfo` usages, so Home Assistant no longer logs deprecation warnings for this integration.
 
 ## Recent Changes (v2.3.1)
 

@@ -498,7 +498,7 @@ def build_device_info(coordinator: UpdateCoordinator, device: str) -> DeviceInfo
         name=coordinator.get_device_name(device),
     )
     if coordinator.cloud_device_id is not None:
-        info["via_device_id"] = coordinator.cloud_device_id
+        info.via_device_id = coordinator.cloud_device_id
     return info
 
 

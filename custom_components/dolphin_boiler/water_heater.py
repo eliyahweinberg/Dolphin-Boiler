@@ -5,9 +5,9 @@ from typing import Any
 
 from homeassistant.components.water_heater import WaterHeaterEntity
 from homeassistant.components.water_heater.const import (
-    ATTR_OPERATION_MODE,
     STATE_ELECTRIC,
     WaterHeaterEntityFeature,
+    WaterHeaterServiceArgument,
 )
 from homeassistant.const import (
     ATTR_TEMPERATURE,
@@ -122,7 +122,7 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set temperature (and optional operation mode)."""
         self.coordinator.check_sabbath_mode(self._device)
-        operation_mode = kwargs.get(ATTR_OPERATION_MODE)
+        operation_mode = kwargs.get(WaterHeaterServiceArgument.OPERATION_MODE)
         if operation_mode == STATE_OFF:
             await self.async_set_operation_mode(STATE_OFF)
             return
@@ -220,17 +220,3 @@ class DolphinWaterHeater(DolphinEntity, WaterHeaterEntity):
                 self._device,
             )
             await self.coordinator.async_refresh()
-
-
-if not hasattr(WaterHeaterEntity, "native_temperature_unit"):
-    # HA < 2026.11 compatibility: WaterHeaterEntity reads temperature_unit,
-    # current_temperature, and target_temperature instead of native_* members.
-    for _legacy_attr, _legacy_prop in (
-        (
-            "temperature_unit",
-            property(lambda self: self._attr_native_temperature_unit),
-        ),
-        ("current_temperature", DolphinWaterHeater.native_current_temperature),
-        ("target_temperature", DolphinWaterHeater.native_target_temperature),
-    ):
-        setattr(DolphinWaterHeater, _legacy_attr, _legacy_prop)

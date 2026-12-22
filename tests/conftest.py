@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 from collections import defaultdict
 from collections.abc import (
     AsyncGenerator,
@@ -24,10 +25,11 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import frame
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.syrupy import HomeAssistantSnapshotExtension
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.syrupy import HomeAssistantSnapshotExtension
 from syrupy.assertion import SnapshotAssertion
 
 from custom_components.dolphin_boiler.API.models import Device, User
@@ -370,11 +372,44 @@ class FakeDolphinCloud:
         return FakeClientResponse(404, "Not Found")
 
 
+class UsageReportCollector(logging.Handler):
+    """Collect Home Assistant usage reports naming this integration."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.reports: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        if f"integration '{DOMAIN}'" in message:
+            self.reports.append(message)
+
+
+@pytest.fixture(autouse=True)
+def fail_on_usage_reports() -> Iterator[None]:
+    """Fail any test in which Home Assistant reports deprecated usage.
+
+    Home Assistant reports each usage once per process, so every test starts
+    with an empty record of what was already reported.
+    """
+    collector = UsageReportCollector()
+    frame_logger = logging.getLogger(frame.__name__)
+    frame_logger.addHandler(collector)
+    with patch.object(frame, "_REPORTED_INTEGRATIONS", set()):
+        yield
+    frame_logger.removeHandler(collector)
+    assert not collector.reports, "\n".join(collector.reports)
+
+
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(
+    fail_on_usage_reports: None,
     enable_custom_integrations: None,
 ) -> Iterator[None]:
-    """Enable custom integrations for all Home Assistant tests."""
+    """Enable custom integrations for all Home Assistant tests.
+
+    fail_on_usage_reports comes first so it also covers the teardown of hass.
+    """
     yield
 
 
