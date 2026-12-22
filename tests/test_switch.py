@@ -1863,7 +1863,7 @@ async def test_fixed_timer_switch_naming_attributes_and_toggling(
         enable_call = fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_FIXED_TIMER)[-1]
         assert enable_call.data is not None
         assert enable_call.data["ID"] == "201"
-        assert enable_call.data["appVersion"] == "3.6"
+        assert enable_call.data["appVersion"] == "3.8"
         assert hass.states.get(e1).state == STATE_ON  # type: ignore[union-attr]
 
         # Missing/blank fixed timer falls back to timer_id.

@@ -1701,7 +1701,7 @@ class TestFixedTemperatureNativeApi:
             "email": TEST_USERNAME,
             "day": "Sun,Wed",
             "isOnce": "0",
-            "appVersion": "3.6",
+            "appVersion": "3.8",
             "beginTime": expected_begin,
             "endTime": expected_end,
             "isTargetOnStart": "0",
@@ -1741,7 +1741,7 @@ class TestFixedTemperatureNativeApi:
             "email": TEST_USERNAME,
             "day": "",
             "isOnce": "1",
-            "appVersion": "3.6",
+            "appVersion": "3.8",
             "beginTime": "23:59",
             "endTime": "00:00",
             "isTargetOnStart": "1",
@@ -1773,7 +1773,7 @@ class TestFixedTemperatureNativeApi:
             "email": TEST_USERNAME,
             "day": "Fri,Sat",
             "isOnce": "0",
-            "appVersion": "3.6",
+            "appVersion": "3.8",
             "beginTime": "07:05",
             "endTime": "09:30",
             "isTargetOnStart": "1",
@@ -1802,7 +1802,7 @@ class TestFixedTemperatureNativeApi:
         assert await client.enable_fixed_timer("88") is True
         assert fake_dolphin_cloud.get_calls(ENDPOINT_ENABLE_FIXED_TIMER)[-1].data == {
             "ID": "88",
-            "appVersion": "3.6",
+            "appVersion": "3.8",
             "accessToken": TEST_SESSION_TOKEN,
         }
 
