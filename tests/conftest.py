@@ -403,6 +403,17 @@ def mock_config_entry() -> MockConfigEntry:
     )
 
 
+@pytest.fixture(scope="session")
+def mock_bluetooth_adapters() -> Generator[None]:
+    """Override the plugin's Bluetooth adapter patching.
+
+    habluetooth 10 removed ``habluetooth.util.recover_adapter``, which the
+    plugin's autouse fixture of the same name patches, so every test errors
+    at setup. This integration does not use Bluetooth.
+    """
+    yield
+
+
 @pytest.fixture
 def mock_setup_entry() -> Generator[AsyncMock]:
     """Override async_setup_entry."""
