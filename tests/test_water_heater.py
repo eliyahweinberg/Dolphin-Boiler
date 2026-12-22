@@ -30,11 +30,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     snapshot_platform,
 )
 from syrupy.assertion import SnapshotAssertion
+from syrupy.filters import props
 
 from custom_components.dolphin_boiler.const import (
     ATTR_ESTIMATED_TARGET_TIME,
@@ -65,12 +66,20 @@ async def test_water_heater_snapshot(
     snapshot: SnapshotAssertion,
 ) -> None:
     """Snapshot all water_heater entities and states."""
+    # HA 2026.12 moved temperature_unit from the state to the capability attributes,
+    # so it is asserted separately to share one snapshot between HA versions.
     async with setup_platform_integration(
         hass, mock_config_entry, [Platform.WATER_HEATER]
     ):
         await snapshot_platform(
-            hass, entity_registry, snapshot, mock_config_entry.entry_id
+            hass,
+            entity_registry,
+            snapshot.with_defaults(exclude=props("temperature_unit")),
+            mock_config_entry.entry_id,
         )
+        state = hass.states.get(ENTITY_ID)
+        assert state is not None
+        assert state.attributes["temperature_unit"] == UnitOfTemperature.CELSIUS
 
 
 async def test_water_heater_entity_registration_and_attributes(
