@@ -519,7 +519,7 @@ Creates a new fixed-temperature period timer.
   | Parameter | Required | Example | Notes |
   |---|---|---|---|
   | `accessToken` | Yes | `<SESSION_TOKEN>` | Session token |
-  | `appVersion` | Observed | `3.8` | Included by mobile app & repo (repo sends `3.6`) |
+  | `appVersion` | Observed | `3.8` | Included by mobile app & repo (both send `3.8`) |
   | `beginTime` | Yes | `22:10` | `HH:MM` (app format) |
   | `endTime` | Yes | `22:14` | `HH:MM` (app format) |
   | `day` | Yes | `Sun,Mon,Tue,Wed,Thu,Fri,Sat` | Comma-separated days (or `""` when `isOnce=1` in repo) |
